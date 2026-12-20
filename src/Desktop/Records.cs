@@ -46,11 +46,14 @@ partial class Desktop
     {
         var item = existing ?? new XElement("device");
         var s = new StackPanel { Margin = new Thickness(22) };
-        var dialog = new Window { Title = pages[kind][lang], Owner = this, Icon = Icon, Content = s, Width = 480, Height = 375, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = bg };
+        var dialog = new Window { Title = pages[kind][lang], Owner = this, Icon = Icon, Content = s, Width = 480, Height = kind == 6 ? 630 : 375, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = bg };
         var name = new TextBox { Text = (string)item.Attribute("name") ?? "", MaxLength = 80, Padding = new Thickness(8) };
         var ip = new TextBox { Text = (string)item.Attribute("ip") ?? "", MaxLength = 45, Padding = new Thickness(8) };
         s.Children.Add(Text(T("Название", "Name", "Անվանում"))); s.Children.Add(name);
         s.Children.Add(Text("IP")); s.Children.Add(ip);
+        var user = new TextBox { Text = (string)item.Attribute("user") ?? "", MaxLength = 128 };
+        if (kind == 6) CameraLogin(s, ip, user);
+        else
         s.Children.Add(Text(T("Локальная запись. Соединение не проверяется.", "Local inventory only. Connection unverified.", "Տեղային գրանցում։ Կապը չի ստուգվում։"), 13, dim));
         s.Children.Add(Btn(T("Сохранить", "Save", "Պահպանել"), () =>
         {
@@ -60,6 +63,7 @@ partial class Desktop
                 MessageBox.Show(dialog, "Введите название и корректный IP."); return;
             }
             var next = new XElement("device", new XAttribute("kind", pages[kind][0]), new XAttribute("name", name.Text.Trim()), new XAttribute("ip", address.ToString()));
+            if (kind == 6) { next.SetAttributeValue("user", user.Text.Trim()); next.SetAttributeValue("id", (string)item.Attribute("id") ?? Guid.NewGuid().ToString()); }
             if (existing == null) settings.Add(next); else existing.ReplaceWith(next);
             if (!SaveSettings()) { if (existing == null) next.Remove(); else next.ReplaceWith(existing); return; }
             dialog.Close(); Draw();
@@ -81,6 +85,7 @@ partial class Desktop
                 if (name.IndexOf(query.Text, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 var row = new DockPanel(); var edit = Tool(24, "", () => EditDevice((string)device.Attribute("kind") == "doors" ? 5 : 6, device), "Edit");
                 DockPanel.SetDock(edit, Dock.Right); row.Children.Add(edit);
+                if ((string)device.Attribute("kind") == "cameras") { var plates = Btn(T("??????","Plates","????????????"), () => PlateWindow(device)); DockPanel.SetDock(plates,Dock.Right); row.Children.Add(plates); }
                 row.Children.Add(Text(name + "    /    " + T("Не проверено", "Unverified", "Չստուգված"))); list.Children.Add(Card(row));
             }
             if (list.Children.Count == 0) list.Children.Add(Card(Text(T("Нет записей", "No records", "Գրառումներ չկան"), 16, dim)));
