@@ -1,0 +1,13 @@
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <ProjectGuid>{EFE897F6-491E-4C86-9CC6-F90EBD419FBF}</ProjectGuid>
+    <Name>Quality</Name>
+    <ProjectHome>.</ProjectHome>
+    <StartupFile>check.py</StartupFile>
+    <WorkingDirectory>.</WorkingDirectory>
+    <OutputPath>.</OutputPath>
+    <SearchPath></SearchPath>
+  </PropertyGroup>
+  <ItemGroup><Compile Include="check.py" /></ItemGroup>
+  <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
+</Project>
