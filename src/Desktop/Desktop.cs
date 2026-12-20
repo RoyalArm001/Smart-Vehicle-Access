@@ -13,11 +13,11 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Smart Vehicle Access")]
 [assembly: AssemblyCompany("Smart Vehicle Access")]
 [assembly: AssemblyCopyright("© 2026 Smart Vehicle Access. All rights reserved.")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 partial class Desktop : Window
 {
-    const string version = "V1.4";
+    const string version = "V1.5";
     int page, lang = 1;
     bool dark, mini;
     StackPanel body;

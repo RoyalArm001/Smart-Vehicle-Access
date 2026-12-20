@@ -1,5 +1,24 @@
 # Smart Vehicle Access
 
+<div align="center">
+  <img src="src/Desktop/svg/Brand.svg" width="92" height="92" alt="Smart Vehicle Access">
+  <p><strong>Система контроля въезда автомобилей и учёта оборудования для Windows</strong></p>
+  <a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/RoyalArm001/Smart-Vehicle-Access?style=for-the-badge&color=2864ee"></a>
+  <a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/tags"><img alt="Source" src="https://img.shields.io/github/v/tag/RoyalArm001/Smart-Vehicle-Access?label=source&style=for-the-badge&color=2864ee"></a>
+  <a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/actions/workflows/release.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RoyalArm001/Smart-Vehicle-Access/release.yml?branch=main&label=CI&style=for-the-badge"></a>
+  <img alt="C# WPF" src="https://img.shields.io/badge/C%23-WPF-6555bf?style=for-the-badge">
+  <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-6938b9?style=for-the-badge">
+  <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-1477ca?style=for-the-badge">
+  <p><strong><a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/latest/download/SmartVehicleAccess-Windows-x64.zip">Скачать программу для Windows</a> · <a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/latest/download/SmartVehicleAccess-Source.zip">Скачать проект Visual Studio</a></strong></p>
+  <a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/releases">GitHub Releases</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="prompts">AI development history</a>
+</div>
+
+---
+
+Распакуйте архив Windows и запустите <code>SmartVehicleAccess.exe</code>. Для редактирования скачайте проект и откройте <code>SmartVehicleAccess.sln</code>.
+
+Each successful push to main produces a versioned release. The first-parent commit count since v1.4 determines the minor version. The Windows executable and the downloadable Visual Studio package use that version. Verify downloads against SHA256SUMS.txt in the release.
+
 Smart Vehicle Access is a native Windows application for managing vehicle entry at controlled sites. The desktop client is written in **C#** using **WPF** and targets Windows x64. It runs without a browser, Node.js or a local web server.
 
 ## Development status
