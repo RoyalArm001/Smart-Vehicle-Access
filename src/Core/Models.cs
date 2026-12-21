@@ -173,6 +173,13 @@ namespace SmartVehicleAccess.Core.Models
         public string Reason { get; set; } = string.Empty;
     }
 
+    public enum AutoUpdateMode
+    {
+        ManualOnly = 0,
+        CheckAndNotify = 1,
+        AutoDownloadAndUpdate = 2
+    }
+
     public sealed class AppSettingsRecord
     {
         public string SiteName { get; set; } = string.Empty;
@@ -180,6 +187,8 @@ namespace SmartVehicleAccess.Core.Models
         public bool DarkTheme { get; set; }
         public int DedupWindowSeconds { get; set; } = 5;
         public int LateArrivalGraceSeconds { get; set; } = 15;
+        public AutoUpdateMode UpdateMode { get; set; } = AutoUpdateMode.AutoDownloadAndUpdate;
+        public int UpdateCheckIntervalMinutes { get; set; } = 30;
     }
 
     public sealed class ParkingSummary

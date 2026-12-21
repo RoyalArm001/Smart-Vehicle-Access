@@ -17,15 +17,17 @@ using SmartVehicleAccess.Core.Storage;
 [assembly: AssemblyProduct("Smart Vehicle Access")]
 [assembly: AssemblyCompany("Smart Vehicle Access")]
 [assembly: AssemblyCopyright("© 2026 Smart Vehicle Access. All rights reserved.")]
-[assembly: AssemblyVersion("1.7.0.0")]
-[assembly: AssemblyFileVersion("1.7.0.0")]
+[assembly: AssemblyVersion("1.8.0.0")]
+[assembly: AssemblyFileVersion("1.8.0.0")]
 
 partial class Desktop : Window
 {
-    const string version = "V1.7";
+    const string version = "V1.8";
     int page, lang = 1;
     bool dark, mini;
     StackPanel body = null!;
+    bool backgroundUpdateInProgress;
+    System.Windows.Threading.DispatcherTimer? updateTimer;
 
     readonly LocalRepository repo;
     readonly ICredentialStore credentialStore;
@@ -162,6 +164,7 @@ partial class Desktop : Window
 
         Closed += (o, e) =>
         {
+            updateTimer?.Stop();
             streamMonitor.Dispose();
             repo.Dispose();
             if (!string.IsNullOrEmpty(checkTempDir) && Directory.Exists(checkTempDir))
@@ -186,6 +189,68 @@ partial class Desktop : Window
         FontFamily = new FontFamily("Segoe UI");
         FontSize = 14;
         Draw();
+
+        if (string.IsNullOrEmpty(overrideDataDir))
+        {
+            ConfigureAndStartRemoteUpdateMonitor();
+        }
+    }
+
+    void ConfigureAndStartRemoteUpdateMonitor()
+    {
+        var s = repo.GetSettings();
+        if (s.UpdateMode == AutoUpdateMode.ManualOnly) return;
+
+        updateTimer?.Stop();
+        updateTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromMinutes(Math.Clamp(s.UpdateCheckIntervalMinutes, 5, 1440))
+        };
+        updateTimer.Tick += (o, e) => _ = RunBackgroundRemoteUpdateCheckAsync();
+        updateTimer.Start();
+
+        _ = RunBackgroundRemoteUpdateCheckAsync();
+    }
+
+    async System.Threading.Tasks.Task RunBackgroundRemoteUpdateCheckAsync()
+    {
+        if (backgroundUpdateInProgress) return;
+        backgroundUpdateInProgress = true;
+        try
+        {
+            var s = repo.GetSettings();
+            if (s.UpdateMode == AutoUpdateMode.ManualOnly) return;
+
+            var check = await updateService.CheckForUpdatesAsync(version);
+            if (!check.Success || !check.UpdateAvailable || check.LatestRelease is null)
+            {
+                if (check.Success) lastUpdateCheck = check;
+                return;
+            }
+
+            lastUpdateCheck = check;
+
+            if (s.UpdateMode == AutoUpdateMode.AutoDownloadAndUpdate)
+            {
+                string stageDir = Path.Combine(repo.DataDirectory, "updates", check.LatestRelease.TagName);
+                string extractDir = Path.Combine(stageDir, "extracted");
+                var (zipPath, checksums, sig) = await updateService.DownloadReleaseAssetsAsync(check.LatestRelease, stageDir);
+                lastVerification = await updateService.VerifyPackageWithAttestationAsync(zipPath, checksums, sig, extractDir);
+            }
+
+            if (!Dispatcher.HasShutdownStarted)
+            {
+                _ = Dispatcher.BeginInvoke(new Action(Draw));
+            }
+        }
+        catch
+        {
+            // Keep background check non-disruptive if offline
+        }
+        finally
+        {
+            backgroundUpdateInProgress = false;
+        }
     }
 
     void Draw()

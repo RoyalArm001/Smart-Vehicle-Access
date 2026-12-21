@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using SmartVehicleAccess.Core.Models;
 using SmartVehicleAccess.Core.Services;
 
 partial class Desktop
@@ -13,11 +14,21 @@ partial class Desktop
 
     void RenderUpdatesPage()
     {
+        var s = repo.GetSettings();
         var infoCard = new StackPanel();
         infoCard.Children.Add(Text(
             $"{T("Установленная версия", "Installed version", "Տեղադրված տարբերակ")}: {version}    |    " +
-            $"{T("Источник", "Official source", "Պաշտոնական աղբյուր")}: {UpdateService.OfficialOwner}/{UpdateService.OfficialRepo}",
+            $"{T("Режим автообновления", "Auto-update mode", "Ավտոմատ թարմացում")}: {FormatUpdateMode(s.UpdateMode)}",
             15, ink, true));
+
+        var linkRow = Row();
+        linkRow.Children.Add(Text($"{T("GitHub-канал обновлений", "GitHub Update Link", "GitHub թարմացման հղում")}: ", 13, dim));
+        var repoUrlBtn = Btn(UpdateService.OfficialRepoWebUrl, () =>
+        {
+            Process.Start(new ProcessStartInfo { FileName = UpdateService.OfficialRepoWebUrl, UseShellExecute = true });
+        });
+        linkRow.Children.Add(repoUrlBtn);
+        infoCard.Children.Add(linkRow);
 
         var statusLabel = Text(
             lastUpdateCheck?.Message ?? T("Нажмите «Проверить обновления», чтобы проверить последний стабильный выпуск на GitHub.", "Click 'Check for updates' to query the latest stable GitHub Release.", "Սեղմեք «Ստուգել թարմացումները»՝ GitHub-ում վերջին կայուն թողարկումը ստուգելու համար։"),
@@ -93,7 +104,7 @@ partial class Desktop
             try
             {
                 var (zipPath, checksums, sig) = await updateService.DownloadReleaseAssetsAsync(lastUpdateCheck.LatestRelease, stageDir, progress);
-                lastVerification = updateService.VerifyPackage(zipPath, checksums, sig, extractDir);
+                lastVerification = await updateService.VerifyPackageWithAttestationAsync(zipPath, checksums, sig, extractDir);
                 Draw();
             }
             catch (Exception ex)
@@ -202,5 +213,15 @@ partial class Desktop
                 body.Children.Add(Card(Text($"{h.CreatedAtUtc.ToLocalTime():g}   ·   {h.FromVersion} → {h.ToVersion}   [{h.Status}]   {h.Details ?? ""}", 12), 10));
             }
         }
+    }
+
+    string FormatUpdateMode(AutoUpdateMode mode)
+    {
+        return mode switch
+        {
+            AutoUpdateMode.ManualOnly => T("Только вручную", "Manual only", "Միայն ձեռքով"),
+            AutoUpdateMode.CheckAndNotify => T("Проверять и уведомлять", "Check & notify", "Ստուգել և ծանուցել"),
+            _ => T("Автоматически скачивать и проверять с GitHub", "Auto-fetch & verify from GitHub", "Ավտոմատ վերցնել և ստուգել GitHub-ից")
+        };
     }
 }

@@ -237,12 +237,15 @@ namespace SmartVehicleAccess.Core.Services
     {
         public const string OfficialOwner = "RoyalArm001";
         public const string OfficialRepo = "Smart-Vehicle-Access";
+        public const string OfficialRepoWebUrl = "https://github.com/RoyalArm001/Smart-Vehicle-Access";
+        public const string OfficialBranchRef = "refs/heads/main";
         public const string OfficialReleasesApiUrl = "https://api.github.com/repos/RoyalArm001/Smart-Vehicle-Access/releases";
         public const string OfficialReleasesWebUrl = "https://github.com/RoyalArm001/Smart-Vehicle-Access/releases";
         public const string WindowsAssetName = "SmartVehicleAccess-Windows-x64.zip";
 
         private readonly HttpClient _http;
         private readonly IAuthenticodeVerifier _authenticode;
+        private readonly GitHubAttestationVerifier _attestationVerifier;
         private readonly string? _trustedManifestPublicKeyPem;
         private readonly string? _trustedPublisherSubjectSubstring;
 
@@ -250,10 +253,12 @@ namespace SmartVehicleAccess.Core.Services
             HttpClient? httpClient = null,
             IAuthenticodeVerifier? authenticodeVerifier = null,
             string? trustedManifestPublicKeyPem = null,
-            string? trustedPublisherSubjectSubstring = null)
+            string? trustedPublisherSubjectSubstring = null,
+            GitHubAttestationVerifier? attestationVerifier = null)
         {
             _http = httpClient ?? CreateDefaultHttpClient();
             _authenticode = authenticodeVerifier ?? new WindowsAuthenticodeVerifier();
+            _attestationVerifier = attestationVerifier ?? new GitHubAttestationVerifier();
             _trustedManifestPublicKeyPem = trustedManifestPublicKeyPem;
             _trustedPublisherSubjectSubstring = trustedPublisherSubjectSubstring;
         }
@@ -450,6 +455,69 @@ namespace SmartVehicleAccess.Core.Services
             }
 
             return (zipPath, checksumsText, signatureBytes);
+        }
+
+        public async Task<UpdateVerificationResult> VerifyPackageWithAttestationAsync(
+            string zipPath,
+            string checksumsText,
+            byte[]? manifestSignatureBytes,
+            string extractDirectory,
+            CancellationToken ct = default)
+        {
+            UpdateVerificationResult local = VerifyPackage(zipPath, checksumsText, manifestSignatureBytes, extractDirectory);
+            if (!local.IntegrityPassed || local.PublisherAuthenticated)
+            {
+                return local;
+            }
+
+            try
+            {
+                var att = await _attestationVerifier.FetchAndVerifyAsync(
+                    _http, OfficialOwner, OfficialRepo, local.ComputedSha256, OfficialBranchRef, ct).ConfigureAwait(false);
+
+                if (att.Verified)
+                {
+                    return new UpdateVerificationResult
+                    {
+                        IntegrityPassed = true,
+                        PublisherAuthenticated = true,
+                        CanAutoInstall = true,
+                        MissingSigningKeySetup = false,
+                        ComputedSha256 = local.ComputedSha256,
+                        ExpectedSha256 = local.ExpectedSha256,
+                        ExtractedExePath = local.ExtractedExePath,
+                        StatusMessage = $"SHA-256 verified ({local.ComputedSha256}) · {att.Message}"
+                    };
+                }
+
+                return new UpdateVerificationResult
+                {
+                    IntegrityPassed = true,
+                    PublisherAuthenticated = false,
+                    CanAutoInstall = false,
+                    MissingSigningKeySetup = local.MissingSigningKeySetup,
+                    ComputedSha256 = local.ComputedSha256,
+                    ExpectedSha256 = local.ExpectedSha256,
+                    ExtractedExePath = local.ExtractedExePath,
+                    StatusMessage = $"{local.StatusMessage} GitHub attestation check: {att.Message}",
+                    SetupInstructions = local.SetupInstructions
+                };
+            }
+            catch (Exception ex)
+            {
+                return new UpdateVerificationResult
+                {
+                    IntegrityPassed = true,
+                    PublisherAuthenticated = false,
+                    CanAutoInstall = false,
+                    MissingSigningKeySetup = local.MissingSigningKeySetup,
+                    ComputedSha256 = local.ComputedSha256,
+                    ExpectedSha256 = local.ExpectedSha256,
+                    ExtractedExePath = local.ExtractedExePath,
+                    StatusMessage = $"{local.StatusMessage} (GitHub attestation check error: {ex.Message})",
+                    SetupInstructions = local.SetupInstructions
+                };
+            }
         }
 
         public UpdateVerificationResult VerifyPackage(

@@ -220,7 +220,13 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
                 Language = map.TryGetValue("lang", out var l) && int.TryParse(l, out int li) && li >= 1 && li <= 3 ? li : 1,
                 DarkTheme = map.TryGetValue("dark", out var d) && bool.TryParse(d, out bool dbVal) && dbVal,
                 DedupWindowSeconds = map.TryGetValue("dedup_window_seconds", out var dw) && int.TryParse(dw, out int dwi) ? Math.Clamp(dwi, 0, 300) : 5,
-                LateArrivalGraceSeconds = map.TryGetValue("late_grace_seconds", out var lg) && int.TryParse(lg, out int lgi) ? Math.Clamp(lgi, 0, 3600) : 15
+                LateArrivalGraceSeconds = map.TryGetValue("late_grace_seconds", out var lg) && int.TryParse(lg, out int lgi) ? Math.Clamp(lgi, 0, 3600) : 15,
+                UpdateMode = map.TryGetValue("update_mode", out var um) && int.TryParse(um, out int umi) && umi >= 0 && umi <= 2
+                    ? (AutoUpdateMode)umi
+                    : AutoUpdateMode.AutoDownloadAndUpdate,
+                UpdateCheckIntervalMinutes = map.TryGetValue("update_interval_minutes", out var ui) && int.TryParse(ui, out int uii)
+                    ? Math.Clamp(uii, 5, 1440)
+                    : 30
             };
         }
 
@@ -234,6 +240,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
                 UpsertSetting(db, "dark", settings.DarkTheme.ToString(), now);
                 UpsertSetting(db, "dedup_window_seconds", Math.Clamp(settings.DedupWindowSeconds, 0, 300).ToString(), now);
                 UpsertSetting(db, "late_grace_seconds", Math.Clamp(settings.LateArrivalGraceSeconds, 0, 3600).ToString(), now);
+                UpsertSetting(db, "update_mode", ((int)settings.UpdateMode).ToString(), now);
+                UpsertSetting(db, "update_interval_minutes", Math.Clamp(settings.UpdateCheckIntervalMinutes, 5, 1440).ToString(), now);
             });
         }
 

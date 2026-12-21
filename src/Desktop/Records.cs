@@ -230,6 +230,27 @@ partial class Desktop
         {
             body.Children.Add(Card(Text(startupBanner, 14, amber, true)));
         }
+        if (lastUpdateCheck?.UpdateAvailable == true && lastUpdateCheck.LatestRelease != null && page != 17)
+        {
+            var bannerRow = new DockPanel();
+            var goUpdate = Btn(
+                lastVerification?.CanAutoInstall == true
+                    ? T("Установить обновление", "Install verified update", "Տեղադրել թարմացումը") + " " + lastUpdateCheck.LatestRelease.TagName
+                    : T("Открыть обновления", "Open Updates", "Բացել թարմացումները"),
+                () => Go(17),
+                true);
+            DockPanel.SetDock(goUpdate, Dock.Right);
+            bannerRow.Children.Add(goUpdate);
+            string msg = lastVerification?.CanAutoInstall == true
+                ? T($"Доступно и проверено обновление из GitHub: {lastUpdateCheck.LatestRelease.TagName}",
+                    $"Verified GitHub update ready: {lastUpdateCheck.LatestRelease.TagName}",
+                    $"GitHub-ից ստացվել և հաստատվել է {lastUpdateCheck.LatestRelease.TagName} թարմացումը")
+                : T($"Найдено новое обновление на GitHub: {lastUpdateCheck.LatestRelease.TagName}",
+                    $"New GitHub release available: {lastUpdateCheck.LatestRelease.TagName}",
+                    $"GitHub-ում հասանելի է նոր թողարկում՝ {lastUpdateCheck.LatestRelease.TagName}");
+            bannerRow.Children.Add(Text(msg, 13, green, true));
+            body.Children.Add(Card(bannerRow, 10));
+        }
         if (blocked)
         {
             body.Children.Add(Text(T("Ошибка чтения access.db", "Error reading access.db", "Տվյալների բազայի ընթերցման սխալ"), 16, Brushes.OrangeRed));

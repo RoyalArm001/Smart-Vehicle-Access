@@ -7,7 +7,9 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
@@ -697,6 +699,151 @@ namespace SmartVehicleAccess.Tests
             Assert.Equal(outageId, outages[0].Id);
             Assert.NotNull(outages[0].EndedAtUtc);
             Assert.Equal(0, repo.GetParkingSummary().ActiveOutages);
+        }
+
+        [Fact]
+        public async Task GitHubAttestationVerifier_AcceptsValidSlsaBundle_AndRejectsTamperedOrWrongRepo()
+        {
+            using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var rootReq = new CertificateRequest("CN=TestFulcioRoot, O=Test", rootKey, HashAlgorithmName.SHA256);
+            rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+            using var rootCert = rootReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+
+            using var leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var leafReq = new CertificateRequest("CN=GitHubActionsLeaf", leafKey, HashAlgorithmName.SHA256);
+            leafReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            leafReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            var san = new SubjectAlternativeNameBuilder();
+            san.AddUri(new Uri("https://github.com/RoyalArm001/Smart-Vehicle-Access/.github/workflows/release.yml@refs/heads/main"));
+            leafReq.CertificateExtensions.Add(san.Build());
+            leafReq.CertificateExtensions.Add(new X509Extension(new Oid("1.3.6.1.4.1.57264.1.8"), Encoding.UTF8.GetBytes("https://token.actions.githubusercontent.com"), false));
+            leafReq.CertificateExtensions.Add(new X509Extension(new Oid("1.3.6.1.4.1.57264.1.12"), Encoding.UTF8.GetBytes("https://github.com/RoyalArm001/Smart-Vehicle-Access"), false));
+            leafReq.CertificateExtensions.Add(new X509Extension(new Oid("1.3.6.1.4.1.57264.1.14"), Encoding.UTF8.GetBytes("refs/heads/main"), false));
+
+            byte[] serial = RandomNumberGenerator.GetBytes(8);
+            using var leafCert = leafReq.Create(rootCert, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddMinutes(5), serial);
+
+            using var tmp = new TempTestDir();
+            string zipPath = Path.Combine(tmp.Path, UpdateService.WindowsAssetName);
+            string extractDir = Path.Combine(tmp.Path, "extracted");
+            using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("SmartVehicleAccess.exe");
+                using var sw = new StreamWriter(entry.Open());
+                sw.Write("VERIFIED-ATTESTED-V1.8");
+            }
+            string zipShaLower = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(zipPath))).ToLowerInvariant();
+            string checksums = $"{zipShaLower.ToUpperInvariant()}  {UpdateService.WindowsAssetName}\n";
+
+            string MakeBundle(string repoUrl, string branchRef, string subjectSha)
+            {
+                var payloadObj = new
+                {
+                    _type = "https://in-toto.io/Statement/v1",
+                    subject = new[] { new { name = UpdateService.WindowsAssetName, digest = new { sha256 = subjectSha } } },
+                    predicateType = "https://slsa.dev/provenance/v1",
+                    predicate = new
+                    {
+                        buildDefinition = new
+                        {
+                            externalParameters = new
+                            {
+                                workflow = new { repository = repoUrl, @ref = branchRef }
+                            }
+                        }
+                    }
+                };
+                string payloadType = "application/vnd.in-toto+json";
+                byte[] payloadBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payloadObj));
+                byte[] pae = GitHubAttestationVerifier.ComputeDssePae(payloadType, payloadBytes);
+                byte[] sig = leafKey.SignData(pae, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+
+                var bundle = new
+                {
+                    mediaType = "application/vnd.dev.sigstore.bundle.v0.3+json",
+                    verificationMaterial = new
+                    {
+                        certificate = new { rawBytes = Convert.ToBase64String(leafCert.RawData) }
+                    },
+                    dsseEnvelope = new
+                    {
+                        payloadType,
+                        payload = Convert.ToBase64String(payloadBytes),
+                        signatures = new[] { new { sig = Convert.ToBase64String(sig) } }
+                    }
+                };
+                return JsonSerializer.Serialize(bundle);
+            }
+
+            var trustedRoots = new X509Certificate2Collection { rootCert };
+            var verifier = new GitHubAttestationVerifier(trustedRoots);
+
+            // 1. Valid bundle -> verified
+            string validBundle = MakeBundle("https://github.com/RoyalArm001/Smart-Vehicle-Access", "refs/heads/main", zipShaLower);
+            var ok = verifier.VerifyBundle(validBundle, zipShaLower, "https://github.com/RoyalArm001/Smart-Vehicle-Access", "refs/heads/main");
+            Assert.True(ok.Verified);
+
+            // 2. Wrong repo / branch -> rejected
+            string forkBundle = MakeBundle("https://github.com/attacker/Smart-Vehicle-Access", "refs/heads/main", zipShaLower);
+            var badRepo = verifier.VerifyBundle(forkBundle, zipShaLower, "https://github.com/RoyalArm001/Smart-Vehicle-Access", "refs/heads/main");
+            Assert.False(badRepo.Verified);
+
+            // 3. Untrusted root -> rejected
+            var defaultVerifier = new GitHubAttestationVerifier();
+            var badRoot = defaultVerifier.VerifyBundle(validBundle, zipShaLower, "https://github.com/RoyalArm001/Smart-Vehicle-Access", "refs/heads/main");
+            Assert.False(badRoot.Verified);
+
+            // 4. End-to-end UpdateService.VerifyPackageWithAttestationAsync fetching mocked GitHub attestation API
+            string attApiResp = JsonSerializer.Serialize(new
+            {
+                attestations = new[] { new { bundle = JsonDocument.Parse(validBundle).RootElement } }
+            });
+            var mockHttp = new HttpClient(new StubResponseHandler(req =>
+            {
+                if (req.RequestUri!.AbsolutePath.EndsWith($"/attestations/sha256:{zipShaLower}"))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(attApiResp, Encoding.UTF8, "application/json")
+                    };
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }));
+
+            var upd = new UpdateService(
+                httpClient: mockHttp,
+                authenticodeVerifier: new StubAuthenticodeVerifier(false, null, "Unsigned"),
+                attestationVerifier: verifier);
+
+            var verifiedRes = await upd.VerifyPackageWithAttestationAsync(zipPath, checksums, null, extractDir);
+            Assert.True(verifiedRes.IntegrityPassed);
+            Assert.True(verifiedRes.PublisherAuthenticated);
+            Assert.True(verifiedRes.CanAutoInstall);
+        }
+
+        [Fact]
+        public void AutoUpdateModeSetting_PersistsToSqlite()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var s = repo.GetSettings();
+            Assert.Equal(AutoUpdateMode.AutoDownloadAndUpdate, s.UpdateMode);
+            s.UpdateMode = AutoUpdateMode.CheckAndNotify;
+            s.UpdateCheckIntervalMinutes = 15;
+            repo.SaveSettings(s);
+
+            var reloaded = repo.GetSettings();
+            Assert.Equal(AutoUpdateMode.CheckAndNotify, reloaded.UpdateMode);
+            Assert.Equal(15, reloaded.UpdateCheckIntervalMinutes);
+        }
+
+        private sealed class StubResponseHandler : HttpMessageHandler
+        {
+            private readonly Func<HttpRequestMessage, HttpResponseMessage> _fn;
+            public StubResponseHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) => _fn = fn;
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+                => Task.FromResult(_fn(request));
         }
     }
 }

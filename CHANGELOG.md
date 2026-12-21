@@ -1,5 +1,11 @@
 # Smart Vehicle Access
 
+## [v1.8](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.8)
+
+- Connected Windows desktop client directly to GitHub Releases (`RoyalArm001/Smart-Vehicle-Access`) for automatic startup and periodic remote update checks and downloads.
+- Added Sigstore / GitHub Build Provenance Attestation (`actions/attest-build-provenance@v4` + `GitHubAttestationVerifier`) so Windows releases pushed to `main` are cryptographically verified against Fulcio Root CAs, DSSE signatures, and repository/branch provenance (`https://github.com/RoyalArm001/Smart-Vehicle-Access @ refs/heads/main`) without needing external signing secrets.
+- Added configurable `AutoUpdateMode` (`ManualOnly`, `CheckAndNotify`, `AutoDownloadAndUpdate`) and check interval in SQLite settings plus live top-bar update notifications.
+
 ## [v1.7](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.7)
 
 - Added `SmartVehicleAccess.Core` service architecture separating Hikvision ISAPI, SQLite persistence (`winsqlite3`), DPAPI secrets, ANPR flow ingestion, and Windows self-update logic from WPF UI views.

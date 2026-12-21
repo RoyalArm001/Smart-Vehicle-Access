@@ -260,6 +260,19 @@ partial class Desktop
         var site = new TextBox { Text = current.SiteName, MaxLength = 80, Padding = new Thickness(9), Margin = new Thickness(4) };
         var dedup = new TextBox { Text = current.DedupWindowSeconds.ToString(), MaxLength = 4, Padding = new Thickness(9), Margin = new Thickness(4) };
         var late = new TextBox { Text = current.LateArrivalGraceSeconds.ToString(), MaxLength = 5, Padding = new Thickness(9), Margin = new Thickness(4) };
+        var updateModeCombo = new ComboBox
+        {
+            ItemsSource = new[]
+            {
+                T("Только вручную", "Manual only", "Միայն ձեռքով"),
+                T("Проверять и уведомлять", "Check & notify", "Ստուգել և ծանուցել"),
+                T("Автоматически скачивать и проверять с GitHub", "Auto-fetch & verify from GitHub", "Ավտոմատ վերցնել և ստուգել GitHub-ից")
+            },
+            SelectedIndex = (int)current.UpdateMode,
+            Margin = new Thickness(4),
+            Padding = new Thickness(8)
+        };
+        var updateInterval = new TextBox { Text = current.UpdateCheckIntervalMinutes.ToString(), MaxLength = 4, Padding = new Thickness(9), Margin = new Thickness(4) };
 
         panel.Children.Add(Text(T("Название объекта", "Site name", "Օբյեկտի անվանում")));
         panel.Children.Add(site);
@@ -267,6 +280,11 @@ partial class Desktop
         panel.Children.Add(dedup);
         panel.Children.Add(Text(T("Порог опоздавших событий (сек)", "Late-arrival threshold (seconds)", "Ուշացած իրադարձության շեմ (վրկ)")));
         panel.Children.Add(late);
+        panel.Children.Add(Text(T("Канал удалённых обновлений GitHub", "GitHub remote update mode", "GitHub հեռակա թարմացման ռեժիմ")));
+        panel.Children.Add(updateModeCombo);
+        panel.Children.Add(Text(T("Интервал автопроверки (мин, 5..1440)", "Auto-check interval (minutes, 5..1440)", "Ավտոմատ ստուգման միջակայք (րոպե, 5..1440)")));
+        panel.Children.Add(updateInterval);
+        panel.Children.Add(Text($"GitHub: {SmartVehicleAccess.Core.Services.UpdateService.OfficialRepoWebUrl}", 12, dim));
 
         panel.Children.Add(Btn(T("Сохранить", "Save", "Պահպանել"), () =>
         {
@@ -280,14 +298,22 @@ partial class Desktop
                 Info(T("Порог опоздания: 0..3600 сек.", "Late threshold must be 0..3600.", "Ուշացման շեմը՝ 0..3600 վրկ։"));
                 return;
             }
+            if (!int.TryParse(updateInterval.Text.Trim(), out int uInt) || uInt < 5 || uInt > 1440)
+            {
+                Info(T("Интервал проверки: 5..1440 мин.", "Update check interval must be 5..1440.", "Թարմացման միջակայքը՝ 5..1440 րոպե։"));
+                return;
+            }
 
             current.SiteName = site.Text.Trim();
             current.DedupWindowSeconds = dVal;
             current.LateArrivalGraceSeconds = lVal;
+            current.UpdateMode = (AutoUpdateMode)Math.Clamp(updateModeCombo.SelectedIndex, 0, 2);
+            current.UpdateCheckIntervalMinutes = uInt;
             current.Language = lang;
             current.DarkTheme = dark;
             repo.SaveSettings(current);
-            repo.AddAuditLog("SETTINGS_SAVED", "app_settings", $"Site={current.SiteName}; Dedup={dVal}; Late={lVal}");
+            repo.AddAuditLog("SETTINGS_SAVED", "app_settings", $"Site={current.SiteName}; Dedup={dVal}; Late={lVal}; UpdateMode={current.UpdateMode}");
+            ConfigureAndStartRemoteUpdateMonitor();
             Go(0);
         }, true));
 

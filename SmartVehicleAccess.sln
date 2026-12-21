@@ -18,6 +18,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "prompts", "prompts", "{BED6
 		prompts\04-releases.md = prompts\04-releases.md
 		prompts\05-hikvision.md = prompts\05-hikvision.md
 		prompts\06-hikvision-backend-and-updater.md = prompts\06-hikvision-backend-and-updater.md
+		prompts\07-remote-git-updater.md = prompts\07-remote-git-updater.md
 		prompts\README.md = prompts\README.md
 	EndProjectSection
 EndProject
