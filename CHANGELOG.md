@@ -1,5 +1,9 @@
 # Smart Vehicle Access
 
+## [v1.9](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.9)
+
+- Extended release ZIP download timeout to 10 minutes (with 15s metadata check timeout) and added automatic confirmation prompt when a verified GitHub update completes downloading in background.
+
 ## [v1.8](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.8)
 
 - Connected Windows desktop client directly to GitHub Releases (`RoyalArm001/Smart-Vehicle-Access`) for automatic startup and periodic remote update checks and downloads.

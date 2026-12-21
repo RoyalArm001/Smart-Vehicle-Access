@@ -270,7 +270,7 @@ namespace SmartVehicleAccess.Core.Services
                 AllowAutoRedirect = true,
                 UseProxy = true
             };
-            var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+            var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
             client.DefaultRequestHeaders.UserAgent.ParseAdd("SmartVehicleAccess-Updater/1.0");
             client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             return client;
@@ -304,9 +304,11 @@ namespace SmartVehicleAccess.Core.Services
 
             try
             {
-                using var resp = await _http.GetAsync(OfficialReleasesApiUrl, ct).ConfigureAwait(false);
+                using var metadataCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                metadataCts.CancelAfter(TimeSpan.FromSeconds(15));
+                using var resp = await _http.GetAsync(OfficialReleasesApiUrl, metadataCts.Token).ConfigureAwait(false);
                 resp.EnsureSuccessStatusCode();
-                string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                string json = await resp.Content.ReadAsStringAsync(metadataCts.Token).ConfigureAwait(false);
 
                 UpdateReleaseInfo? best = ParseBestStableRelease(json, currentVersion);
                 if (best is null)

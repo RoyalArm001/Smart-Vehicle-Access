@@ -17,16 +17,17 @@ using SmartVehicleAccess.Core.Storage;
 [assembly: AssemblyProduct("Smart Vehicle Access")]
 [assembly: AssemblyCompany("Smart Vehicle Access")]
 [assembly: AssemblyCopyright("© 2026 Smart Vehicle Access. All rights reserved.")]
-[assembly: AssemblyVersion("1.8.0.0")]
-[assembly: AssemblyFileVersion("1.8.0.0")]
+[assembly: AssemblyVersion("1.9.0.0")]
+[assembly: AssemblyFileVersion("1.9.0.0")]
 
 partial class Desktop : Window
 {
-    const string version = "V1.8";
+    const string version = "V1.9";
     int page, lang = 1;
     bool dark, mini;
     StackPanel body = null!;
     bool backgroundUpdateInProgress;
+    string? promptedUpdateTag;
     System.Windows.Threading.DispatcherTimer? updateTimer;
 
     readonly LocalRepository repo;
@@ -240,7 +241,17 @@ partial class Desktop : Window
 
             if (!Dispatcher.HasShutdownStarted)
             {
-                _ = Dispatcher.BeginInvoke(new Action(Draw));
+                _ = Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    Draw();
+                    if (s.UpdateMode == AutoUpdateMode.AutoDownloadAndUpdate
+                        && lastVerification?.CanAutoInstall == true
+                        && promptedUpdateTag != check.LatestRelease.TagName)
+                    {
+                        promptedUpdateTag = check.LatestRelease.TagName;
+                        PromptAndInstallVerifiedUpdate();
+                    }
+                }));
             }
         }
         catch
