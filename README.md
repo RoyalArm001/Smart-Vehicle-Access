@@ -9,13 +9,13 @@
   <img alt="C# WPF" src="https://img.shields.io/badge/C%23-WPF-6555bf?style=for-the-badge">
   <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-6938b9?style=for-the-badge">
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-1477ca?style=for-the-badge">
-  <p><strong><a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/latest/download/SmartVehicleAccess-Windows-x64.zip">Скачать программу для Windows</a> · <a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/latest/download/SmartVehicleAccess-Source.zip">Скачать проект Visual Studio</a></strong></p>
+  <p><strong><a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/latest/download/SmartVehicleAccess.exe">Скачать SmartVehicleAccess.exe напрямую (без ZIP)</a> · <a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/latest/download/SmartVehicleAccess-Windows-x64.zip">Скачать архив Windows</a> · <a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/latest/download/SmartVehicleAccess-Source.zip">Скачать проект Visual Studio</a></strong></p>
   <a href="https://github.com/RoyalArm001/Smart-Vehicle-Access/releases">GitHub Releases</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="prompts">AI development history</a>
 </div>
 
 ---
 
-Распакуйте архив Windows и запустите <code>SmartVehicleAccess.exe</code>. Для редактирования скачайте проект и откройте <code>SmartVehicleAccess.sln</code>.
+Запустите <code>SmartVehicleAccess.exe</code> напрямую (или распакуйте архив Windows) или соберите финальную распакованную папку без ZIP командой <code>./release.ps1 -NoZip</code>. Для редактирования скачайте проект и откройте <code>SmartVehicleAccess.sln</code>.
 
 Each successful push to main runs automated checks (`tools/Quality/check.py`, `dotnet test`, and `--check`) and produces a versioned release. The first-parent commit count since `v1.4` determines the minor version. Verify downloads against `SHA256SUMS.txt` in the release.
 
@@ -71,7 +71,7 @@ dotnet test tests/SmartVehicleAccess.Tests/SmartVehicleAccess.Tests.csproj -c Re
 dotnet build src/Desktop/SmartVehicleAccess.csproj -c Release -p:Platform=x64
 dotnet src/Desktop/bin/x64/Release/net10.0-windows/SmartVehicleAccess.dll --check
 python tools/Quality/check.py
-./release.ps1
+./release.ps1 -NoZip
 ```
 
 © 2026 Smart Vehicle Access. All rights reserved.

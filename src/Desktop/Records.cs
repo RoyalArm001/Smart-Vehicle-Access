@@ -128,6 +128,7 @@ partial class Desktop
                     string summary = $"{door.Name} · {door.Host} · {door.CheckpointName}";
                     if (q.Length > 0 && summary.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
 
+                    var doorCard = new StackPanel();
                     var row = new DockPanel();
                     var del = Btn(T("Удалить", "Delete", "Ջնջել"), () =>
                     {
@@ -141,12 +142,36 @@ partial class Desktop
                     DockPanel.SetDock(edit, Dock.Right);
                     row.Children.Add(edit);
 
-                    var badge = Badge(door.Status, dim);
-                    DockPanel.SetDock(badge, Dock.Right);
-                    row.Children.Add(badge);
+                    Brush physTone = door.PhysicalStatus == "OPENED" ? green
+                        : (door.PhysicalStatus == "TIMEOUT" || door.PhysicalStatus == "OFFLINE" || door.PhysicalStatus == "FAILED") ? red
+                        : dim;
+                    var physBadge = Badge($"PHYS: {door.PhysicalStatus}", physTone);
+                    DockPanel.SetDock(physBadge, Dock.Right);
+                    row.Children.Add(physBadge);
 
-                    row.Children.Add(Text(summary));
-                    list.Children.Add(Card(row));
+                    var cmdBadge = Badge($"CMD: {door.CommandStatus}", door.CommandStatus == "OPEN" ? blue : dim);
+                    DockPanel.SetDock(cmdBadge, Dock.Right);
+                    row.Children.Add(cmdBadge);
+
+                    row.Children.Add(Text(summary, 14, ink, true));
+                    doorCard.Children.Add(row);
+
+                    string evTime = door.LastEventAtUtc.HasValue ? door.LastEventAtUtc.Value.ToLocalTime().ToString("g") : "—";
+                    doorCard.Children.Add(Text($"{T("Последнее событие", "Last feedback", "Վերջին արձագանք")}: {evTime}  |  {T("Локальный диагностический/симуляционный режим (без реального реле)", "Local diagnostic / simulation feedback (physical relay not wired)", "Տեղային դիագնոստիկ / սիմուլյացիոն կառավարում")}", 12, dim));
+
+                    var simRow = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+                    foreach (string evtKind in new[] { "OPENED", "CLOSED", "TIMEOUT", "OFFLINE" })
+                    {
+                        string kCopy = evtKind;
+                        simRow.Children.Add(Btn($"Sim {kCopy}", () =>
+                        {
+                            var outcome = correlationService.ProcessDoorEvent(door.Id, null, kCopy, DateTime.UtcNow);
+                            Info(outcome.Message);
+                            Draw();
+                        }));
+                    }
+                    doorCard.Children.Add(simRow);
+                    list.Children.Add(Card(doorCard));
                 }
             }
 
@@ -286,6 +311,16 @@ partial class Desktop
         if (page >= 5 && page <= 7)
         {
             Inventory();
+            return;
+        }
+        if (page == 8)
+        {
+            RenderUsersPage();
+            return;
+        }
+        if (page == 9)
+        {
+            RenderRolesPage();
             return;
         }
         if (page == 10)

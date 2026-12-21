@@ -126,8 +126,37 @@ namespace SmartVehicleAccess.Core.Models
         public string Host { get; set; } = string.Empty;
         public string CheckpointName { get; set; } = "Main Gate";
         public string Status { get; set; } = "Unverified";
+        public string CommandStatus { get; set; } = "IDLE";
+        public string PhysicalStatus { get; set; } = "UNKNOWN";
+        public DateTime? LastEventAtUtc { get; set; }
         public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
         public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class OperatorRecord
+    {
+        public string Id { get; set; } = Guid.NewGuid().ToString("N");
+        public string Username { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public string RoleName { get; set; } = "SecurityOperator"; // Administrator | SecurityOperator | Auditor | ApiIntegrator
+        public bool Active { get; set; } = true;
+        public string? Notes { get; set; }
+        public DateTime? LastLoginAtUtc { get; set; }
+        public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+        public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class DoorEventRecord
+    {
+        public string Id { get; set; } = Guid.NewGuid().ToString("N");
+        public string DoorId { get; set; } = string.Empty;
+        public string DoorName { get; set; } = string.Empty;
+        public string CheckpointName { get; set; } = string.Empty;
+        public string CommandStatus { get; set; } = string.Empty;
+        public string PhysicalStatus { get; set; } = string.Empty;
+        public string? RequestId { get; set; }
+        public string? Details { get; set; }
+        public DateTime RecordedAtUtc { get; set; } = DateTime.UtcNow;
     }
 
     public sealed class PlateRecord

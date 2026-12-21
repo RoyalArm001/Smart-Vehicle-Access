@@ -17,6 +17,8 @@ partial class Desktop
     string lastApiDiagResult = "";
     int loopbackPortSetting = 5085;
     int reportDaysSetting = 1;
+    string apiLogDirectionFilter = "ALL";
+    bool apiLogErrorsOnly;
 
     void RenderApiIntegrationPage()
     {
@@ -340,6 +342,7 @@ partial class Desktop
         }, true));
 
         hostPanel.Children.Add(Text(T("Консоль локального тестирования API (с автоматической подписью HMAC при вводе ключа)", "Local API Test Console (auto-signs HMAC when valid key supplied)", "API տեղային թեստավորման վահանակ"), 13, ink, true));
+        hostPanel.Children.Add(Text("Headers: X-API-Key  ·  X-SVA-Timestamp (Unix sec, 300s window)  ·  X-SVA-Nonce  ·  X-SVA-Signature = HMAC_SHA256(secret, METHOD\\nPATH\\nTS\\nNONCE\\nSHA256_BODY)", 11, dim));
         hostPanel.Children.Add(testRow);
         hostPanel.Children.Add(testPayloadBox);
         if (!string.IsNullOrEmpty(lastApiDiagResult)) hostPanel.Children.Add(diagOut);
@@ -347,7 +350,15 @@ partial class Desktop
 
         // 4. API Request & Error History
         body.Children.Add(Text(T("История API-запросов и ошибок", "API Request & Error History", "API հարցումների և սխալների պատմություն"), 16, ink, true));
-        var logs = repo.GetApiRequestLogs(limit: 40);
+        var logFilterRow = Row();
+        logFilterRow.Children.Add(Btn(T("Все", "All", "Բոլորը"), () => { apiLogDirectionFilter = "ALL"; Draw(); }, apiLogDirectionFilter == "ALL"));
+        logFilterRow.Children.Add(Btn("INBOUND", () => { apiLogDirectionFilter = "INBOUND"; Draw(); }, apiLogDirectionFilter == "INBOUND"));
+        logFilterRow.Children.Add(Btn("OUTBOUND", () => { apiLogDirectionFilter = "OUTBOUND"; Draw(); }, apiLogDirectionFilter == "OUTBOUND"));
+        logFilterRow.Children.Add(Btn(T("Только ошибки", "Errors only", "Միայն սխալները"), () => { apiLogErrorsOnly = !apiLogErrorsOnly; Draw(); }, apiLogErrorsOnly));
+        logFilterRow.Children.Add(Btn(T("Обновить", "Refresh", "Թարմացնել"), Draw));
+        body.Children.Add(logFilterRow);
+
+        var logs = repo.GetApiRequestLogs(errorsOnly: apiLogErrorsOnly, direction: apiLogDirectionFilter, limit: 60);
         if (logs.Count == 0)
         {
             body.Children.Add(Card(Text(T("Запросы API ещё не поступали.", "No API requests logged yet.", "API հարցումներ դեռ չկան։"), 13, dim)));
@@ -403,6 +414,36 @@ partial class Desktop
 
     void RenderAccessRequestsPage()
     {
+        var manualPanel = new StackPanel();
+        manualPanel.Children.Add(Text(T("Создать запрос доступа вручную (сценарий шлагбаума)", "Create Manual Access Request", "Ստեղծել մուտքի հարցում ձեռքով"), 15, ink, true));
+        var manualRow = new WrapPanel();
+        var plateInput = new TextBox { Width = 140, Padding = new Thickness(7), Margin = new Thickness(4), ToolTip = T("Номер ТС", "License plate", "Համարանիշ") };
+        var doorNames = repo.GetDoors().Select(d => d.CheckpointName).Concat(repo.GetCameras().Select(c => c.CheckpointName))
+            .Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).DefaultIfEmpty("Main Gate").ToArray();
+        var cpCombo = new ComboBox { ItemsSource = doorNames, IsEditable = true, Text = doorNames[0], Padding = new Thickness(7), Margin = new Thickness(4), MinWidth = 150 };
+        var winInput = new TextBox { Text = "60", Width = 65, Padding = new Thickness(7), Margin = new Thickness(4), ToolTip = "Window sec" };
+        manualRow.Children.Add(Text(T("Номер:", "Plate:", "Համար:"), 12, dim));
+        manualRow.Children.Add(plateInput);
+        manualRow.Children.Add(Text(T("КПП / Дверь:", "Checkpoint:", "Անցակետ:"), 12, dim));
+        manualRow.Children.Add(cpCombo);
+        manualRow.Children.Add(Text(T("Окно (с):", "Window (s):", "Պատուհան (վ):"), 12, dim));
+        manualRow.Children.Add(winInput);
+        manualRow.Children.Add(Btn(T("+ Создать запрос", "+ Submit Request", "+ Ստեղծել հարցում"), () =>
+        {
+            int wSec = int.TryParse(winInput.Text.Trim(), out int wi) ? Math.Clamp(wi, 5, 3600) : 60;
+            string reqId = $"desk-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
+            var outcome = correlationService.SubmitAccessRequest(reqId, plateInput.Text, cpCombo.Text, "OPEN", DateTime.UtcNow, wSec, Environment.UserName, "DESKTOP_OPERATOR");
+            if (!outcome.Accepted)
+            {
+                Info(outcome.Message);
+                return;
+            }
+            plateInput.Clear();
+            Draw();
+        }, true));
+        manualPanel.Children.Add(manualRow);
+        body.Children.Add(Card(manualPanel, 10));
+
         var filterRow = new WrapPanel { Margin = new Thickness(0, 4, 0, 8) };
         var queryBox = new TextBox { Width = 200, Padding = new Thickness(7), Margin = new Thickness(4), ToolTip = T("Номер / ID / КПП", "Plate / ID / Checkpoint", "Համար / ID / Անցակետ") };
         var statusCombo = new ComboBox
@@ -454,6 +495,20 @@ partial class Desktop
             int n = correlationService.ExpireStaleRequests();
             Info(T($"Закрыто сессий: {n}", $"Expired sessions: {n}", $"Փակված սեսիաներ՝ {n}"));
             refreshReqs();
+        }));
+        filterRow.Children.Add(Btn(T("Экспорт CSV", "Export CSV", "Արտահանել CSV"), () =>
+        {
+            var dlg = new SaveFileDialog { Filter = "CSV (*.csv)|*.csv", FileName = "access-requests.csv" };
+            if (dlg.ShowDialog() != true) return;
+            var rows = repo.GetAccessRequests(limit: 1000);
+            var sb = new StringBuilder();
+            sb.AppendLine("Id,LicensePlate,NormalizedPlate,CheckpointName,DoorId,Command,Source,Status,RequestedAtUtc,ExpiresAtUtc,OpenedAtUtc,ClosedAtUtc,VehicleCount");
+            foreach (var r in rows)
+            {
+                sb.AppendLine($"\"{r.Id}\",\"{r.LicensePlate}\",\"{r.NormalizedPlate}\",\"{r.CheckpointName}\",\"{r.DoorId}\",\"{r.Command}\",\"{r.Source}\",\"{r.Status}\",\"{r.RequestedAtUtc:O}\",\"{r.ExpiresAtUtc:O}\",\"{r.OpenedAtUtc:O}\",\"{r.ClosedAtUtc:O}\",{r.VehicleCount}");
+            }
+            File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(true));
+            Info(T("CSV экспортирован.", "CSV exported.", "CSV-ն արտահանվեց։"));
         }));
         body.Children.Add(Card(filterRow, 10));
         body.Children.Add(resultsPanel);
@@ -531,7 +586,7 @@ partial class Desktop
             {
                 sb.AppendLine($"\"{v.Id}\",\"{v.CreatedAtUtc:O}\",\"{v.Kind}\",\"{v.Severity}\",\"{v.ReviewStatus}\",\"{v.CheckpointName}\",\"{v.ExpectedPlate}\",\"{v.ActualPlate}\",\"{v.Details?.Replace("\"", "\"\"")}\",\"{v.AdminComment?.Replace("\"", "\"\"")}\"");
             }
-            File.WriteAllText(dlg.FileName, sb.ToString(), Encoding.UTF8);
+            File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(true));
             Info(T("CSV экспортирован.", "CSV exported.", "CSV-ն արտահանվեց։"));
         }));
 
@@ -655,7 +710,7 @@ partial class Desktop
             sb.AppendLine($"AccessGranted,{requests.Count(r => r.Status == "ACCESS_GRANTED")}");
             sb.AppendLine($"Violations,{violations.Count}");
             sb.AppendLine($"Outages,{outages.Count}");
-            File.WriteAllText(dlg.FileName, sb.ToString(), Encoding.UTF8);
+            File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(true));
             Info(T("Отчёт CSV сохранён.", "Report CSV saved.", "Հաշվետվությունը պահպանվեց։"));
         }));
         body.Children.Add(Card(periodRow, 10));

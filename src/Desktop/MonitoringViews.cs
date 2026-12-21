@@ -6,6 +6,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using Microsoft.Win32;
 using SmartVehicleAccess.Core.Models;
 
@@ -117,6 +118,33 @@ partial class Desktop
             }
         }
 
+        body.Children.Add(Text(T("Активные сессии доступа (Запрос -> Дверь -> ANPR -> Результат)", "Active Access Lifecycle (Request -> Door -> ANPR -> Validation)", "Ակտիվ մուտքի սեսիաներ (Հարցում -> Դուռ -> ANPR -> Արդյունք)"), 16, ink, true));
+        var activeReqs = repo.GetAccessRequests(limit: 20)
+            .Where(r => r.ClosedAtUtc is null && r.ExpiresAtUtc >= DateTime.UtcNow.AddMinutes(-2))
+            .Take(8)
+            .ToList();
+        if (activeReqs.Count == 0)
+        {
+            body.Children.Add(Card(Text(T("Активных сессий доступа сейчас нет.", "No active access sessions at the moment.", "Ակտիվ մուտքի սեսիաներ չկան։"), 13, dim)));
+        }
+        else
+        {
+            foreach (var ar in activeReqs)
+            {
+                int remSec = Math.Max(0, (int)(ar.ExpiresAtUtc - DateTime.UtcNow).TotalSeconds);
+                var arRow = new DockPanel();
+                Brush stTone = ar.Status == "ACCESS_GRANTED" ? green
+                    : (ar.Status == "DOOR_OPENED" || ar.Status == "COMMAND_SENT") ? blue
+                    : (ar.Status == "PLATE_MISMATCH" || ar.Status == "MULTIPLE_VEHICLES" || ar.Status == "DOOR_TIMEOUT") ? red
+                    : amber;
+                var stBadge = Badge($"{ar.Status} · {remSec}s", stTone);
+                DockPanel.SetDock(stBadge, Dock.Right);
+                arRow.Children.Add(stBadge);
+                arRow.Children.Add(Text($"{ar.LicensePlate} [{ar.NormalizedPlate}]  ·  {ar.CheckpointName}  ·  ID: {ar.Id}  ·  {ar.Source}", 13, ink, true));
+                body.Children.Add(Card(arRow, 10));
+            }
+        }
+
         body.Children.Add(Text(T("Живой поток проездов", "Live Passage Feed", "Ուղիղ անցումների հոսք"), 16, ink, true));
         var list = repo.GetPassages(limit: 30);
         if (list.Count == 0)
@@ -204,7 +232,7 @@ partial class Desktop
             {
                 sb.AppendLine($"\"{r.CameraName}\",\"{r.CheckpointName}\",\"{r.DeviceEventId}\",\"{r.RawPlate}\",\"{r.NormalizedPlate}\",\"{r.CapturedAtUtc:O}\",\"{r.ReceivedAtUtc:O}\",\"{r.RawDirection}\",\"{r.ResolvedDirection}\",{r.OccupancyDelta},{r.IsLate},\"{r.Notes?.Replace("\"", "\"\"")}\"");
             }
-            File.WriteAllText(dlg.FileName, sb.ToString(), Encoding.UTF8);
+            File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(true));
             Info(T("CSV экспортирован.", "CSV exported.", "CSV-ն արտահանվեց։"));
         }));
 
@@ -324,13 +352,32 @@ partial class Desktop
     void RenderBackupPage()
     {
         var panel = new StackPanel();
-        panel.Children.Add(Btn(T("Создать резервную копию SQLite", "Create SQLite Backup Snapshot", "Ստեղծել SQLite պահուստային պատճեն"), () =>
+        var actRow = Row();
+        actRow.Children.Add(Btn(T("Создать резервную копию SQLite", "Create SQLite Backup Snapshot", "Ստեղծել SQLite պահուստային պատճեն"), () =>
         {
             string file = repo.CreateBackupSnapshot("manual");
             Info(T("Резервная копия создана: ", "Backup created: ", "Պահուստային պատճենը ստեղծվեց՝ ") + file);
             Draw();
         }, true));
-
+        actRow.Children.Add(Btn(T("Проверить целостность БД", "Verify SQLite Integrity", "Ստուգել բազայի ամբողջականությունը"), () =>
+        {
+            bool ok = repo.CheckIntegrity();
+            Info(ok
+                ? T("SQLite integrity_check: OK", "SQLite integrity_check: OK", "SQLite integrity_check՝ OK")
+                : T("Обнаружена ошибка целостности БД!", "Database integrity check failed!", "Բազայի ամբողջականության սխալ"));
+        }));
+        actRow.Children.Add(Btn(T("Открыть папку копий", "Open Backups Folder", "Բացել պահուստային պանակը"), () =>
+        {
+            Directory.CreateDirectory(repo.BackupsDirectory);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"\"{repo.BackupsDirectory}\"",
+                UseShellExecute = true
+            });
+        }));
+        panel.Children.Add(actRow);
+        panel.Children.Add(Text($"SQLite: {repo.DatabasePath}", 12, dim));
         body.Children.Add(Card(panel));
 
         if (Directory.Exists(repo.BackupsDirectory))
@@ -338,7 +385,37 @@ partial class Desktop
             var files = Directory.GetFileSystemEntries(repo.BackupsDirectory).OrderByDescending(f => f).Take(25);
             foreach (var f in files)
             {
-                body.Children.Add(Card(Text(Path.GetFileName(f) + "  ·  " + File.GetLastWriteTime(f).ToString("g"), 12), 10));
+                bool isDbFile = File.Exists(f) && f.EndsWith(".db", StringComparison.OrdinalIgnoreCase);
+                var row = new DockPanel();
+                if (isDbFile)
+                {
+                    var restoreBtn = Btn(T("Восстановить", "Restore", "Վերականգնել"), () =>
+                    {
+                        var confirm = MessageBox.Show(
+                            this,
+                            T($"Восстановить базу данных из {Path.GetFileName(f)}?\nТекущая БД будет предварительно сохранена.",
+                              $"Restore access.db from {Path.GetFileName(f)}?\nA pre-restore safety snapshot will be created first.",
+                              $"Վերականգնե՞լ տվյալների բազան {Path.GetFileName(f)}-ից։ Նախ կստեղծվի անվտանգ պատճեն։"),
+                            "Smart Vehicle Access",
+                            MessageBoxButton.YesNo,
+                            MessageBoxImage.Question);
+                        if (confirm != MessageBoxResult.Yes) return;
+                        try
+                        {
+                            string snap = repo.RestoreBackupSnapshot(f);
+                            Info(T("База восстановлена. Перезапустите приложение при необходимости.\nСтраховочная копия: ", "Database restored cleanly. Restart app if needed.\nSafety snapshot: ", "Բազան վերականգնվեց։ Ապահով պատճեն՝ ") + snap);
+                            Application.Current.Shutdown();
+                        }
+                        catch (Exception ex)
+                        {
+                            Info(ex.Message);
+                        }
+                    });
+                    DockPanel.SetDock(restoreBtn, Dock.Right);
+                    row.Children.Add(restoreBtn);
+                }
+                row.Children.Add(Text(Path.GetFileName(f) + "  ·  " + File.GetLastWriteTime(f).ToString("g"), 12));
+                body.Children.Add(Card(row, 10));
             }
         }
     }

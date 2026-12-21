@@ -93,6 +93,7 @@ namespace SmartVehicleAccess.Core.Services
                 CreatedAtUtc = DateTime.UtcNow
             };
             _repo.UpsertAccessRequest(rec);
+            _repo.RecordDoorEvent(doorId, "OPEN", null, rec.Id, $"Access request {rec.Id} for {rec.NormalizedPlate}");
             _repo.AddAuditLog("ACCESS_REQUEST_ACCEPTED", rec.Id, $"Plate={rec.NormalizedPlate}; Checkpoint={rec.CheckpointName}; Source={source}");
 
             return new AccessRequestSubmitOutcome
@@ -119,16 +120,7 @@ namespace SmartVehicleAccess.Core.Services
             }
 
             DateTime ts = timestampUtc.Kind == DateTimeKind.Utc ? timestampUtc : timestampUtc.ToUniversalTime();
-            var door = _repo.GetDoors().FirstOrDefault(d =>
-                string.Equals(d.Id, doorIdOrCheckpoint, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(d.CheckpointName, doorIdOrCheckpoint, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(d.Name, doorIdOrCheckpoint, StringComparison.OrdinalIgnoreCase));
-
-            if (door != null)
-            {
-                door.Status = normKind;
-                _repo.UpsertDoor(door);
-            }
+            _repo.RecordDoorEvent(doorIdOrCheckpoint, null, normKind, requestId?.Trim(), $"Physical door feedback: {normKind}");
 
             AccessRequestRecord? req = !string.IsNullOrWhiteSpace(requestId)
                 ? _repo.GetAccessRequest(requestId.Trim())

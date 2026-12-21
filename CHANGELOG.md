@@ -1,5 +1,11 @@
 # Smart Vehicle Access
 
+## [v1.11](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.11)
+
+- Completed remaining management modules (`Users` / `Roles & Permissions` with SQLite migration v3 `operators` table and last-admin protection) — zero placeholder pages left in the desktop client.
+- Upgraded Doors & Barriers (`CommandStatus` vs `PhysicalStatus` separation + `door_events` audit log + local simulation/diagnostic feedback buttons), Live Monitoring (active access session countdown lifecycle), Access Requests (manual request form + UTF-8 BOM CSV export), API Integration (direction & error filtering + HMAC header reference), and SQLite Backup & Restore (integrity check + pre-restore safety snapshot + folder shortcut).
+- Added direct un-archived `SmartVehicleAccess.exe` release & updater verification support (with Sigstore provenance attestation) alongside `-NoZip` local unpacked packaging mode in `release.ps1`.
+
 ## [v1.10](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.10)
 
 - Completed full API backend & security layer (`ApiSecurityService`, `ApiGatewayProcessor`, `LoopbackApiServer`, `ExternalApiClientService`, `AccessCorrelationService`) with SQLite schema migration v2 (`api_clients`, `api_nonces`, `api_request_logs`, `outbound_api_configs`, `access_requests`, `violations`).

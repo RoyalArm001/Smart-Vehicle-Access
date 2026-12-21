@@ -242,6 +242,7 @@ namespace SmartVehicleAccess.Core.Services
         public const string OfficialReleasesApiUrl = "https://api.github.com/repos/RoyalArm001/Smart-Vehicle-Access/releases";
         public const string OfficialReleasesWebUrl = "https://github.com/RoyalArm001/Smart-Vehicle-Access/releases";
         public const string WindowsAssetName = "SmartVehicleAccess-Windows-x64.zip";
+        public const string DirectExeAssetName = "SmartVehicleAccess.exe";
 
         private readonly HttpClient _http;
         private readonly IAuthenticodeVerifier _authenticode;
@@ -364,6 +365,8 @@ namespace SmartVehicleAccess.Core.Services
 
                 string? winUrl = null;
                 long winSize = 0;
+                string? exeUrl = null;
+                long exeSize = 0;
                 string? checksumUrl = null;
                 string? sigUrl = null;
 
@@ -374,7 +377,12 @@ namespace SmartVehicleAccess.Core.Services
                     long size = asset.TryGetProperty("size", out var sz) ? sz.GetInt64() : 0;
                     if (!IsOfficialDownloadUrl(url)) continue;
 
-                    if (string.Equals(name, WindowsAssetName, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(name, DirectExeAssetName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exeUrl = url;
+                        exeSize = size;
+                    }
+                    else if (string.Equals(name, WindowsAssetName, StringComparison.OrdinalIgnoreCase))
                     {
                         winUrl = url;
                         winSize = size;
@@ -389,7 +397,10 @@ namespace SmartVehicleAccess.Core.Services
                     }
                 }
 
-                if (string.IsNullOrEmpty(winUrl)) continue;
+                string? chosenAssetName = !string.IsNullOrEmpty(exeUrl) ? DirectExeAssetName : (!string.IsNullOrEmpty(winUrl) ? WindowsAssetName : null);
+                string? chosenUrl = !string.IsNullOrEmpty(exeUrl) ? exeUrl : winUrl;
+                long chosenSize = !string.IsNullOrEmpty(exeUrl) ? exeSize : winSize;
+                if (string.IsNullOrEmpty(chosenUrl) || string.IsNullOrEmpty(chosenAssetName)) continue;
 
                 if (best is null || parsedVer > best.Version)
                 {
@@ -400,9 +411,9 @@ namespace SmartVehicleAccess.Core.Services
                         Title = rel.TryGetProperty("name", out var nmEl) ? nmEl.GetString() ?? tag : tag,
                         ReleaseNotes = rel.TryGetProperty("body", out var bdEl) ? bdEl.GetString() ?? "" : "",
                         HtmlUrl = rel.TryGetProperty("html_url", out var hEl) ? hEl.GetString() ?? OfficialReleasesWebUrl : OfficialReleasesWebUrl,
-                        WindowsAssetName = WindowsAssetName,
-                        WindowsAssetUrl = winUrl,
-                        WindowsAssetSize = winSize,
+                        WindowsAssetName = chosenAssetName,
+                        WindowsAssetUrl = chosenUrl,
+                        WindowsAssetSize = chosenSize,
                         ChecksumsAssetUrl = checksumUrl,
                         SignatureAssetUrl = sigUrl,
                         IsNewerThanCurrent = parsedVer > currentVersion
@@ -429,7 +440,8 @@ namespace SmartVehicleAccess.Core.Services
             }
 
             Directory.CreateDirectory(stagingDirectory);
-            string zipPath = Path.Combine(stagingDirectory, WindowsAssetName);
+            string fileName = string.IsNullOrWhiteSpace(release.WindowsAssetName) ? WindowsAssetName : release.WindowsAssetName;
+            string zipPath = Path.Combine(stagingDirectory, fileName);
 
             using (var resp = await _http.GetAsync(release.WindowsAssetUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
             {
@@ -540,7 +552,9 @@ namespace SmartVehicleAccess.Core.Services
             }
 
             // 1. Verify SHA-256 against SHA256SUMS.txt
-            string? expectedHash = ParseSha256ForFile(checksumsText, WindowsAssetName);
+            string packageName = Path.GetFileName(zipPath);
+            string? expectedHash = ParseSha256ForFile(checksumsText, packageName)
+                ?? ParseSha256ForFile(checksumsText, WindowsAssetName);
             if (string.IsNullOrEmpty(expectedHash))
             {
                 return new UpdateVerificationResult
@@ -548,7 +562,7 @@ namespace SmartVehicleAccess.Core.Services
                     IntegrityPassed = false,
                     PublisherAuthenticated = false,
                     CanAutoInstall = false,
-                    StatusMessage = $"SHA256SUMS.txt does not contain an entry for {WindowsAssetName}."
+                    StatusMessage = $"SHA256SUMS.txt does not contain an entry for {packageName}."
                 };
             }
 
@@ -571,12 +585,20 @@ namespace SmartVehicleAccess.Core.Services
                 };
             }
 
-            // 2. Extract into isolated folder and validate executable presence
+            // 2. Stage binary: support standalone un-archived .exe directly as well as legacy .zip archives
             if (Directory.Exists(extractDirectory)) Directory.Delete(extractDirectory, true);
             Directory.CreateDirectory(extractDirectory);
-            ZipFile.ExtractToDirectory(zipPath, extractDirectory);
-
-            string? exePath = Directory.GetFiles(extractDirectory, "SmartVehicleAccess.exe", SearchOption.AllDirectories).FirstOrDefault();
+            string? exePath;
+            if (zipPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                exePath = Path.Combine(extractDirectory, DirectExeAssetName);
+                File.Copy(zipPath, exePath, overwrite: true);
+            }
+            else
+            {
+                ZipFile.ExtractToDirectory(zipPath, extractDirectory);
+                exePath = Directory.GetFiles(extractDirectory, DirectExeAssetName, SearchOption.AllDirectories).FirstOrDefault();
+            }
             if (exePath is null)
             {
                 return new UpdateVerificationResult
@@ -586,7 +608,7 @@ namespace SmartVehicleAccess.Core.Services
                     CanAutoInstall = false,
                     ComputedSha256 = computedHash,
                     ExpectedSha256 = expectedHash,
-                    StatusMessage = "Archive does not contain SmartVehicleAccess.exe."
+                    StatusMessage = "Package does not contain SmartVehicleAccess.exe."
                 };
             }
 

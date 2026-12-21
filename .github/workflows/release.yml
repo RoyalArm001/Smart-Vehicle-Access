@@ -26,14 +26,22 @@ jobs:
       - run: dotnet test tests/SmartVehicleAccess.Tests/SmartVehicleAccess.Tests.csproj -c Release -p:Platform=x64
       - id: package
         run: ./release.ps1
-      - name: Attest Windows release package
+      - name: Attest direct Windows executable (no-ZIP)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: out/${{ steps.package.outputs.tag }}/SmartVehicleAccess.exe
+      - name: Attest Windows release archive
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: out/${{ steps.package.outputs.tag }}/SmartVehicleAccess-Windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: packages
-          path: out/${{ steps.package.outputs.tag }}/
+          path: |
+            out/${{ steps.package.outputs.tag }}/SmartVehicleAccess.exe
+            out/${{ steps.package.outputs.tag }}/SmartVehicleAccess-Windows-x64.zip
+            out/${{ steps.package.outputs.tag }}/SmartVehicleAccess-Source.zip
+            out/${{ steps.package.outputs.tag }}/SHA256SUMS.txt
           if-no-files-found: error
   publish:
     if: github.ref == 'refs/heads/main'
@@ -55,4 +63,4 @@ jobs:
           cd packages
           sha256sum --check SHA256SUMS.txt
           if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "Smart Vehicle Access $TAG" --generate-notes SmartVehicleAccess-Windows-x64.zip SmartVehicleAccess-Source.zip SHA256SUMS.txt
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Smart Vehicle Access $TAG" --generate-notes SmartVehicleAccess.exe SmartVehicleAccess-Windows-x64.zip SmartVehicleAccess-Source.zip SHA256SUMS.txt

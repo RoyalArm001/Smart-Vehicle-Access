@@ -163,7 +163,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
         public static IReadOnlyList<IMigrationStep> DefaultMigrations { get; } = new IMigrationStep[]
         {
             new InitialSchemaMigration(),
-            new ApiAndCorrelationSchemaMigration()
+            new ApiAndCorrelationSchemaMigration(),
+            new OperatorUsersAndDoorsSchemaMigration()
         };
 
         private void RunMigrations(IEnumerable<IMigrationStep>? extraMigrations)
@@ -263,6 +264,9 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
                 Host = r.GetString("host"),
                 CheckpointName = r.GetString("checkpoint_name"),
                 Status = r.GetString("status"),
+                CommandStatus = r.GetString("command_status", "IDLE"),
+                PhysicalStatus = r.GetString("physical_status", "UNKNOWN"),
+                LastEventAtUtc = r.GetNullableDateTimeUtc("last_event_at_utc"),
                 CreatedAtUtc = r.GetDateTimeUtc("created_at_utc"),
                 UpdatedAtUtc = r.GetDateTimeUtc("updated_at_utc")
             }).ToList();
@@ -274,12 +278,18 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
             if (string.IsNullOrWhiteSpace(door.Id)) door.Id = Guid.NewGuid().ToString("N");
             door.UpdatedAtUtc = now;
             Database.Execute(
-                @"INSERT INTO doors(id, name, host, checkpoint_name, status, created_at_utc, updated_at_utc)
-                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                @"INSERT INTO doors(
+                    id, name, host, checkpoint_name, status, command_status, physical_status, last_event_at_utc, created_at_utc, updated_at_utc)
+                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                   ON CONFLICT(id) DO UPDATE SET
                     name=excluded.name, host=excluded.host, checkpoint_name=excluded.checkpoint_name,
-                    status=excluded.status, updated_at_utc=excluded.updated_at_utc;",
-                door.Id, door.Name, door.Host, door.CheckpointName, door.Status, door.CreatedAtUtc, now);
+                    status=excluded.status, command_status=excluded.command_status,
+                    physical_status=excluded.physical_status, last_event_at_utc=excluded.last_event_at_utc,
+                    updated_at_utc=excluded.updated_at_utc;",
+                door.Id, door.Name, door.Host, door.CheckpointName, door.Status,
+                string.IsNullOrWhiteSpace(door.CommandStatus) ? "IDLE" : door.CommandStatus,
+                string.IsNullOrWhiteSpace(door.PhysicalStatus) ? "UNKNOWN" : door.PhysicalStatus,
+                door.LastEventAtUtc, door.CreatedAtUtc, now);
         }
 
         public void DeleteDoor(string doorId)

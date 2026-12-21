@@ -1112,5 +1112,101 @@ namespace SmartVehicleAccess.Tests
             Assert.True(AnprAlertParser.TryParseAlertPayload(blocks[0], out var alert));
             Assert.Equal("77AA777", alert!.NormalizedPlate);
         }
+
+        [Fact]
+        public void OperatorsAndDoorSeparation_EnforcesLastAdminGuardAndSeparatesCommandVsPhysical()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+
+            // Seeded administrator cannot be deleted when it is the last active admin
+            var ops = repo.GetOperators();
+            Assert.Single(ops);
+            var initialAdmin = ops[0];
+            Assert.Equal("Administrator", initialAdmin.RoleName);
+            Assert.Throws<InvalidOperationException>(() => repo.DeleteOperator(initialAdmin.Id));
+
+            // Add SecurityOperator + second Admin -> now initial Admin can be deactivated/deleted
+            var opSec = new OperatorRecord { Username = "gateop", DisplayName = "Gate Guard", RoleName = "SecurityOperator", Active = true };
+            repo.UpsertOperator(opSec);
+            var opAdmin2 = new OperatorRecord { Username = "admin2", DisplayName = "Backup Admin", RoleName = "Administrator", Active = true };
+            repo.UpsertOperator(opAdmin2);
+            repo.DeleteOperator(initialAdmin.Id);
+            Assert.Equal(2, repo.GetOperators(seedDefaultIfEmpty: false).Count);
+
+            // Separate Door CommandStatus vs PhysicalStatus tracking
+            var door = new DoorConfig { Id = "door-1", Name = "Barrier 1", Host = "10.0.0.20", CheckpointName = "Main Gate" };
+            repo.UpsertDoor(door);
+            var corr = new AccessCorrelationService(repo);
+            corr.SubmitAccessRequest("req-door-sep", "35 AA 777", "Main Gate", "OPEN", DateTime.UtcNow, 60);
+            var dAfterCmd = repo.GetDoors().Single();
+            Assert.Equal("OPEN", dAfterCmd.CommandStatus);
+            Assert.Equal("UNKNOWN", dAfterCmd.PhysicalStatus);
+
+            corr.ProcessDoorEvent("door-1", "req-door-sep", "OPENED", DateTime.UtcNow);
+            var dAfterPhys = repo.GetDoors().Single();
+            Assert.Equal("OPEN", dAfterPhys.CommandStatus);
+            Assert.Equal("OPENED", dAfterPhys.PhysicalStatus);
+            Assert.True(repo.GetDoorEvents("door-1").Count >= 2);
+        }
+
+        [Fact]
+        public async Task UpdateService_SupportsDirectExecutableAssetWithoutZipAndRestoreBackup()
+        {
+            using var tmp = new TempTestDir();
+            string exeAssetPath = Path.Combine(tmp.Path, UpdateService.DirectExeAssetName);
+            byte[] exePayload = Encoding.UTF8.GetBytes("DIRECT-EXE-NO-ZIP-V1.11");
+            File.WriteAllBytes(exeAssetPath, exePayload);
+            string shaUpper = Convert.ToHexString(SHA256.HashData(exePayload)).ToUpperInvariant();
+            string checksums = $"{shaUpper}  {UpdateService.DirectExeAssetName}\n";
+
+            string relJson = JsonSerializer.Serialize(new[]
+            {
+                new
+                {
+                    tag_name = "v1.11",
+                    name = "v1.11",
+                    draft = false,
+                    prerelease = false,
+                    body = "No-ZIP direct EXE",
+                    html_url = "https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.11",
+                    assets = new[]
+                    {
+                        new { name = UpdateService.DirectExeAssetName, browser_download_url = "https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/download/v1.11/SmartVehicleAccess.exe", size = (long)exePayload.Length },
+                        new { name = UpdateService.WindowsAssetName, browser_download_url = "https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/download/v1.11/SmartVehicleAccess-Windows-x64.zip", size = 100L },
+                        new { name = "SHA256SUMS.txt", browser_download_url = "https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/download/v1.11/SHA256SUMS.txt", size = (long)checksums.Length }
+                    }
+                }
+            });
+
+            var parsed = UpdateService.ParseBestStableRelease(relJson, new AppVersion(1, 10));
+            Assert.NotNull(parsed);
+            Assert.True(parsed!.IsNewerThanCurrent);
+            Assert.Equal(UpdateService.DirectExeAssetName, parsed.WindowsAssetName);
+
+            var stubAuth = new StubAuthenticodeVerifier(true, "CN=Smart Vehicle Access CI", "Valid test signature");
+            var updater = new UpdateService(new HttpClient(), stubAuth);
+            string extractDir = Path.Combine(tmp.Path, "staged");
+            var ver = updater.VerifyPackage(exeAssetPath, checksums, null, extractDir);
+            Assert.True(ver.IntegrityPassed);
+            Assert.True(ver.PublisherAuthenticated);
+            Assert.True(ver.CanAutoInstall);
+            Assert.Equal(exePayload, File.ReadAllBytes(ver.ExtractedExePath!));
+
+            // SQLite backup + restore verification
+            string snapFile;
+            using (var repo = new LocalRepository(tmp.Path))
+            {
+                repo.UpsertCamera(MakeCamera("cam-snap"));
+                snapFile = repo.CreateBackupSnapshot("test");
+                repo.DeleteCamera("cam-snap");
+                Assert.Empty(repo.GetCameras());
+                repo.RestoreBackupSnapshot(snapFile);
+            }
+            using (var restored = new LocalRepository(tmp.Path))
+            {
+                Assert.Single(restored.GetCameras());
+            }
+        }
     }
 }
