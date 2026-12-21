@@ -17,44 +17,57 @@
 
 Распакуйте архив Windows и запустите <code>SmartVehicleAccess.exe</code>. Для редактирования скачайте проект и откройте <code>SmartVehicleAccess.sln</code>.
 
-Each successful push to main produces a versioned release. The first-parent commit count since v1.4 determines the minor version. The Windows executable and the downloadable Visual Studio package use that version. Verify downloads against SHA256SUMS.txt in the release.
+Each successful push to main runs automated checks (`tools/Quality/check.py`, `dotnet test`, and `--check`) and produces a versioned release. The first-parent commit count since `v1.4` determines the minor version. Verify downloads against `SHA256SUMS.txt` in the release.
 
-Smart Vehicle Access is a native Windows application for managing vehicle entry at controlled sites. The desktop client is written in **C#** using **WPF** and targets Windows x64. It runs without a browser, Node.js or a local web server.
+Smart Vehicle Access is a native Windows application for managing vehicle entry at controlled sites. The desktop client is written in **C#** using **WPF** on **.NET 10** (`win-x64`) and runs natively without a browser, Node.js, or a localhost web server.
 
-## Development status
+## Architecture & Implemented Capabilities
 
-The desktop application is under development. It provides a navigation shell, local configuration and views for equipment, access requests, vehicle history and violations. Unconnected data sources have no sample traffic or simulated equipment readings.
+- **Core Services (`src/Core`, `SmartVehicleAccess.Core`)**:
+  - **SQLite Persistence (`winsqlite3.dll`)**: Versioned schema migrations (`access.db` under `%LOCALAPPDATA%\Smart Vehicle Access`) storing cameras, doors, per-camera plates, idempotent ANPR passages, parking occupancy state, connection outages, settings, audit logs, and update history. Legacy `desktop.xml` settings/devices/plates migrate automatically on first launch.
+  - **DPAPI Credential Protection**: Camera passwords are protected with Windows DPAPI (`CryptProtectData` / `CurrentUser` scope in `secrets.dat`) and redacted from logs and error text. Passwords are never written to XML, SQLite, Git, or release archives.
+  - **Capability-Driven Hikvision ISAPI Client**:
+    - Enforces HTTPS with Digest authentication and strict TLS certificate validation (with optional explicit per-camera SHA-256 certificate pinning).
+    - Inspects `/ISAPI/System/deviceInfo` and capability endpoints (`/ISAPI/System/capabilities`, `/ISAPI/Traffic/capabilities`, `/ISAPI/ITC/capabilities`, `/ISAPI/Event/capabilities`).
+    - Registered profiles:
+      1. `deepinview-lpr-audit-v2`: *Hikvision ISAPI Traffic & Vehicle Detection Protocol v2.6* (`licensePlateAuditData/search` & single-record `licensePlateAuditData/record`).
+      2. `itc-checkpoint-lplist-v2`: *Hikvision ISAPI ITC Entrance/Exit Checkpoint Protocol v2.x* (`searchLPList` & single-record `LPList/record`).
+      3. `isapi-deviceinfo-only`: Safe fallback reporting exact unsupported reasons and required capability/manual data instead of guessing endpoints or overwriting full lists.
+  - **Dedicated License Plate Sync (`PlateSyncService`)**: Paginated allowlist/blocklist inspection, green `AlreadyOnDevice` (0 writes), blocklist conflict detection (0 writes), single-record add + readback confirmation (`AddedAndVerified`), `UnconfirmedAfterWrite` read-first recovery after timeout, and double-click concurrency protection.
+  - **Parking Flow & ANPR Ingestion (`ParkingFlowService`, `AnprStreamMonitor`)**: Consumes outbound HTTPS `/ISAPI/Event/notification/alertStream` without opening public ports or modifying Windows Firewall, resolves direction (`EntryOnly`, `ExitOnly`, `Bidirectional`, or `Uncertain` with 0 occupancy change), deduplicates duplicate/late events, and logs explicit connection outage intervals without fabricating missed passages.
+  - **In-App Windows Updater (`UpdateService`)**: Queries `RoyalArm001/Smart-Vehicle-Access` stable releases, compares numeric version components (`v1.10 > v1.9`), verifies SHA-256 against `SHA256SUMS.txt` and Authenticode / RSA-SHA256 signed manifests, blocks unverified binaries from automatic execution (while providing official manual download + signing setup instructions), snapshots SQLite + settings + DPAPI secrets, requires operator confirmation before restart, and rolls back automatically if startup or database migration fails.
 
-## Planned integration
+## Physical Camera Verification Status
 
-An external authorization system will submit access requests. The application will match those requests with physical gate feedback and license plates recognized by Hikvision ANPR cameras. A controller acknowledgement alone will not confirm that a gate opened.
+Automated xUnit tests verify all Hikvision ISAPI protocols, pagination, timeouts, blocklist conflicts, ANPR stream deduplication, uncertain direction handling, DPAPI protection, update rejection, and rollback using deterministic mock transports. Physical acceptance testing against live Hikvision hardware is pending on-site device availability.
 
-Hardware support, authenticated external APIs, account management and operational audit storage are pending implementation and validation in C#. This version is not ready to operate physical gates.
+## Authenticode / Release Manifest Signing Setup
+
+The updater verifies SHA-256 checksums and requires publisher authenticity (`WinVerifyTrust` Authenticode OR `SHA256SUMS.txt.sig` signed with a trusted RSA key) before permitting one-click automatic installation:
+1. Either sign `SmartVehicleAccess.exe` with an Authenticode code-signing certificate in `.github/workflows/release.yml` and set `_trustedPublisherSubjectSubstring`, **or** sign `SHA256SUMS.txt` into `SHA256SUMS.txt.sig` using an RSA private key in GitHub Secrets and embed its public PEM in `UpdateService`.
+2. Until signing credentials are configured, verified-SHA releases can still be opened and downloaded manually from the official GitHub Releases page.
 
 ## Open in Visual Studio
 
-Open [SmartVehicleAccess.sln](SmartVehicleAccess.sln) on Windows x64. Use Visual Studio with .NET 10 support and the **.NET desktop development**, **Desktop development with C++** and **Python development** workloads. Include the Windows SDK and a Python 3.10+ interpreter. Select Debug or Release, x64, and set SmartVehicleAccess as the startup project. Press F5.
+Open [SmartVehicleAccess.sln](SmartVehicleAccess.sln) on Windows x64 with Visual Studio (.NET 10, **.NET desktop development**, **Desktop development with C++**, and **Python development** workloads).
 
 | Project | Purpose |
 | --- | --- |
-| [SmartVehicleAccess](src/Desktop) | C# WPF desktop executable, settings, inventory, SVG sources, compiled vector data and icon |
-| [PlateKey](src/Native) | Standalone C++17 command-line utility for comparing ASCII plate keys. Removes spaces and hyphens and rejects unsupported characters. No access decisions. |
-| [Quality](tools/Quality) | Python standard-library checks for assets, project XML, prompt history and optional native CLI tests |
-| [prompts](prompts) | Numbered user requirements and follow-up requests, including historical web requirements |
-
-The C++ and Python projects run independently. The desktop application does not invoke them. Settings and equipment inventory are stored per Windows user in LocalAppData under Smart Vehicle Access. Do not commit operational files.
+| [SmartVehicleAccess.Core](src/Core) | C# backend services: SQLite storage, DPAPI credentials, Hikvision ISAPI profiles, plate sync, ANPR flow, and verified updater |
+| [SmartVehicleAccess](src/Desktop) | C# WPF desktop application, Lucide vector artwork, dark/light themes, RU/EN/HY UI |
+| [SmartVehicleAccess.Tests](tests/SmartVehicleAccess.Tests) | xUnit automated acceptance suite covering ISAPI sync, ANPR deduplication, DPAPI security, and update rollback |
+| [PlateKey](src/Native) | Standalone C++17 CLI utility for ASCII plate key normalization |
+| [Quality](tools/Quality) | Python standard-library checks for SVG assets, project XML, prompt history, and optional native CLI tests |
+| [prompts](prompts) | Numbered user requirements and compliance tracking |
 
 ### Command line
 
-Run these commands at the repository root. The desktop build needs the .NET 10 SDK on Windows. The final command also requires a Release x64 build of PlateKey from Visual Studio.
-
 ```powershell
+dotnet test tests/SmartVehicleAccess.Tests/SmartVehicleAccess.Tests.csproj -c Release -p:Platform=x64
 dotnet build src/Desktop/SmartVehicleAccess.csproj -c Release -p:Platform=x64
 dotnet src/Desktop/bin/x64/Release/net10.0-windows/SmartVehicleAccess.dll --check
 python tools/Quality/check.py
-python tools/Quality/check.py --native src/Native/bin/x64/Release/PlateKey.exe
+./release.ps1
 ```
-
-The optional PowerShell scripts in src/Desktop reproduce the earlier Windows .NET Framework packaging flow. The Visual Studio build uses the SDK project. Lucide artwork is covered by [its included license](src/Desktop/Lucide-LICENSE.txt).
 
 © 2026 Smart Vehicle Access. All rights reserved.

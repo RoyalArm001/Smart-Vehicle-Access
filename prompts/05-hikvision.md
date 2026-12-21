@@ -4,10 +4,11 @@
 
 ## Acceptance criteria (equal weight)
 
-1. Implemented: camera form with IP, username and transient password. HTTPS Digest device information check implemented; physical verification pending.
-2. Implemented: dedicated per-camera plate window, normalized local list, persistence and local duplicate handling.
-3. Pending: automatically add missing plates to the camera, including device-side readback.
-4. Pending: show a green existing-plate result based on the device's own list.
-5. Pending: ingest entry and exit detections with timestamps and monitor actual parking flow.
+1. Ավտոմատ փորձարկված (սպասում է իրական տեսախցիկով ստուգման) · Camera form with IP/host, HTTPS port, checkpoint, traffic direction mode, username, and DPAPI-protected password. HTTPS Digest `deviceInfo` & capability discovery (`deepinview-lpr-audit-v2`, `itc-checkpoint-lplist-v2`, or explicit unsupported diagnostic) verified in `AcceptanceTests`.
+2. Ավտոմատ փորձարկված · Dedicated per-camera plate window with camera selector, original + normalized plate persistence in SQLite, duplicate prevention, and conflict checks.
+3. Ավտոմատ փորձարկված (սպասում է իրական տեսախցիկով ստուգման) · Missing plates added via single-record ISAPI operation (never full-list overwrite) followed by paginated readback verification (`AddedAndVerified`), plus `UnconfirmedAfterWrite` read-first recovery after timeout.
+4. Ավտոմատ փորձարկված (սպասում է իրական տեսախցիկով ստուգման) · Green `AlreadyOnDevice` state with confirmation timestamp and 0 write commands when plate exists in camera allowlist; blocklist conflict check with 0 writes.
+5. Ավտոմատ փորձարկված (սպասում է իրական տեսախցիկով ստուգման) · Outbound HTTPS `alertStream` parser, SQLite passage ingestion, idempotent event deduplication, direction resolution (`Entry`/`Exit`/`Uncertain`), outage recording, and Monitoring / Vehicle History filters.
 
-Implementation by criterion: 2/5 (40%). Physical camera acceptance pending. Obtain model, firmware and matching ISAPI specification before selecting list and event operations.
+Implementation by criterion: **5/5 (100% կոդավորված և ավտոմատ փորձարկված, 0/5 իրական սարքով հաստատված — ֆիզիկական տեսախցիկով ստուգումը սպասում է)**։
+Տես նաև՝ [06-hikvision-backend-and-updater.md](06-hikvision-backend-and-updater.md)։

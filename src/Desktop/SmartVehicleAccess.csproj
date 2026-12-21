@@ -5,11 +5,13 @@
     <UseWPF>true</UseWPF>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <ApplicationIcon>Brand.ico</ApplicationIcon>
-    <Version>1.5.0</Version>
+    <Version>1.7.0</Version>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Core\SmartVehicleAccess.Core.csproj" />
     <EmbeddedResource Include="Brand.ico" LogicalName="Brand.ico" />
     <None Update="Lucide-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

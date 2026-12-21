@@ -1,6 +1,10 @@
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SmartVehicleAccess", "src\Desktop\SmartVehicleAccess.csproj", "{4CC8109C-DC71-4C0D-9895-1E5BE495186B}"
+Project("{FAE04EC0-9F3D-11D3-BF4B-00C04F79EFBC}") = "SmartVehicleAccess", "src\Desktop\SmartVehicleAccess.csproj", "{4CC8109C-DC71-4C0D-9895-1E5BE495186B}"
+EndProject
+Project("{FAE04EC0-9F3D-11D3-BF4B-00C04F79EFBC}") = "SmartVehicleAccess.Core", "src\Core\SmartVehicleAccess.Core.csproj", "{9A1E3D22-6D48-4C9B-B745-4A1E9C2A1201}"
+EndProject
+Project("{FAE04EC0-9F3D-11D3-BF4B-00C04F79EFBC}") = "SmartVehicleAccess.Tests", "tests\SmartVehicleAccess.Tests\SmartVehicleAccess.Tests.csproj", "{B4C2E901-83A1-4475-8E2C-D621F9981002}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "PlateKey", "src\Native\PlateKey.vcxproj", "{795DDE41-2377-41AF-8F1C-A4F31D12382A}"
 EndProject
@@ -11,6 +15,9 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "prompts", "prompts", "{BED6
 		prompts\01-phase-one.md = prompts\01-phase-one.md
 		prompts\02-interface.md = prompts\02-interface.md
 		prompts\03-conversation.md = prompts\03-conversation.md
+		prompts\04-releases.md = prompts\04-releases.md
+		prompts\05-hikvision.md = prompts\05-hikvision.md
+		prompts\06-hikvision-backend-and-updater.md = prompts\06-hikvision-backend-and-updater.md
 		prompts\README.md = prompts\README.md
 	EndProjectSection
 EndProject
@@ -22,13 +29,21 @@ Global
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
 		{4CC8109C-DC71-4C0D-9895-1E5BE495186B}.Debug|x64.ActiveCfg = Debug|x64
 		{4CC8109C-DC71-4C0D-9895-1E5BE495186B}.Debug|x64.Build.0 = Debug|x64
-		{795DDE41-2377-41AF-8F1C-A4F31D12382A}.Debug|x64.ActiveCfg = Debug|x64
-		{795DDE41-2377-41AF-8F1C-A4F31D12382A}.Debug|x64.Build.0 = Debug|x64
-		{EFE897F6-491E-4C86-9CC6-F90EBD419FBF}.Debug|x64.ActiveCfg = Debug|Any CPU
 		{4CC8109C-DC71-4C0D-9895-1E5BE495186B}.Release|x64.ActiveCfg = Release|x64
 		{4CC8109C-DC71-4C0D-9895-1E5BE495186B}.Release|x64.Build.0 = Release|x64
+		{9A1E3D22-6D48-4C9B-B745-4A1E9C2A1201}.Debug|x64.ActiveCfg = Debug|x64
+		{9A1E3D22-6D48-4C9B-B745-4A1E9C2A1201}.Debug|x64.Build.0 = Debug|x64
+		{9A1E3D22-6D48-4C9B-B745-4A1E9C2A1201}.Release|x64.ActiveCfg = Release|x64
+		{9A1E3D22-6D48-4C9B-B745-4A1E9C2A1201}.Release|x64.Build.0 = Release|x64
+		{B4C2E901-83A1-4475-8E2C-D621F9981002}.Debug|x64.ActiveCfg = Debug|x64
+		{B4C2E901-83A1-4475-8E2C-D621F9981002}.Debug|x64.Build.0 = Debug|x64
+		{B4C2E901-83A1-4475-8E2C-D621F9981002}.Release|x64.ActiveCfg = Release|x64
+		{B4C2E901-83A1-4475-8E2C-D621F9981002}.Release|x64.Build.0 = Release|x64
+		{795DDE41-2377-41AF-8F1C-A4F31D12382A}.Debug|x64.ActiveCfg = Debug|x64
+		{795DDE41-2377-41AF-8F1C-A4F31D12382A}.Debug|x64.Build.0 = Debug|x64
 		{795DDE41-2377-41AF-8F1C-A4F31D12382A}.Release|x64.ActiveCfg = Release|x64
 		{795DDE41-2377-41AF-8F1C-A4F31D12382A}.Release|x64.Build.0 = Release|x64
+		{EFE897F6-491E-4C86-9CC6-F90EBD419FBF}.Debug|x64.ActiveCfg = Debug|Any CPU
 		{EFE897F6-491E-4C86-9CC6-F90EBD419FBF}.Release|x64.ActiveCfg = Release|Any CPU
 	EndGlobalSection
 EndGlobal

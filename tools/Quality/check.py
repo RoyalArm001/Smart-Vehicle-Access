@@ -14,12 +14,15 @@ def main():
     icons = sorted((ROOT / "src/Desktop/svg").glob("*.svg"))
     if not icons or any(not ET.parse(p).getroot().tag.endswith("svg") for p in icons):
         raise ValueError("Invalid SVG assets")
+    project_count = 0
     for ext in ["csproj", "vcxproj", "pyproj"]:
-        ET.parse(next(ROOT.rglob("*." + ext)))
+        for proj in sorted(ROOT.rglob("*." + ext)):
+            ET.parse(proj)
+            project_count += 1
     prompts = sorted((ROOT / "prompts").glob("[0-9]*.md"))
     if len(prompts) < 3 or any(not p.read_text("utf-8").strip() for p in prompts):
         raise ValueError("Incomplete prompt archive")
-    print(f"{len(icons)} SVGs, {len(prompts)} prompt files, 3 project files checked")
+    print(f"{len(icons)} SVGs, {len(prompts)} prompt files, {project_count} project files checked")
     if args.native:
         for value, expected in [(" ab-123 ", "AB123"), ("001 xy", "001XY"),
                                 ("---", None), ("A/1", None), ("A"*33, None)]:

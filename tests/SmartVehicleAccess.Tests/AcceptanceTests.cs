@@ -1,0 +1,702 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml.Linq;
+using SmartVehicleAccess.Core.Hikvision;
+using SmartVehicleAccess.Core.Models;
+using SmartVehicleAccess.Core.Security;
+using SmartVehicleAccess.Core.Services;
+using SmartVehicleAccess.Core.Storage;
+using Xunit;
+
+namespace SmartVehicleAccess.Tests
+{
+    internal sealed class MockHikvisionHttpClientFactory : IHikvisionHttpClientFactory
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
+
+        public MockHikvisionHttpClientFactory(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder)
+        {
+            _responder = responder;
+        }
+
+        public HttpClient CreateClient(
+            Uri baseUri,
+            string username,
+            string password,
+            string? pinnedCertThumbprint,
+            TimeSpan timeout,
+            Action<string>? onCertificateSeen = null)
+        {
+            onCertificateSeen?.Invoke("AABBCCDD11223344");
+            var handler = new DelegateHandler(_responder);
+            return new HttpClient(handler, disposeHandler: true)
+            {
+                BaseAddress = baseUri,
+                Timeout = timeout
+            };
+        }
+
+        private sealed class DelegateHandler : HttpMessageHandler
+        {
+            private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _fn;
+            public DelegateHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> fn) => _fn = fn;
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+                => _fn(request, cancellationToken);
+        }
+    }
+
+    internal sealed class StubAuthenticodeVerifier : IAuthenticodeVerifier
+    {
+        private readonly bool _valid;
+        private readonly string? _subject;
+        private readonly string _reason;
+
+        public StubAuthenticodeVerifier(bool valid, string? subject, string reason)
+        {
+            _valid = valid;
+            _subject = subject;
+            _reason = reason;
+        }
+
+        public bool VerifyExecutable(string exePath, out string? signerSubject, out string reason)
+        {
+            signerSubject = _subject;
+            reason = _reason;
+            return _valid;
+        }
+    }
+
+    internal sealed class TempTestDir : IDisposable
+    {
+        public string Path { get; }
+        public TempTestDir()
+        {
+            Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sva-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path);
+        }
+        public void Dispose()
+        {
+            try { if (Directory.Exists(Path)) Directory.Delete(Path, true); } catch { }
+        }
+    }
+
+    public sealed class AcceptanceTests
+    {
+        private static CameraConfig MakeCamera(string id = "cam-1", CameraDirectionMode dir = CameraDirectionMode.Bidirectional)
+        {
+            return new CameraConfig
+            {
+                Id = id,
+                Name = "North Gate ANPR",
+                Host = "192.168.10.50",
+                HttpsPort = 443,
+                Username = "admin",
+                CheckpointName = "Gate 1",
+                DirectionMode = dir
+            };
+        }
+
+        private static HttpResponseMessage XmlResp(string xml, HttpStatusCode code = HttpStatusCode.OK)
+        {
+            return new HttpResponseMessage(code)
+            {
+                Content = new StringContent(xml, Encoding.UTF8, "application/xml")
+            };
+        }
+
+        private const string DeepinViewInfoXml = @"<?xml version=""1.0"" encoding=""utf-8""?>
+<DeviceInfo version=""2.0"" xmlns=""http://www.isapi.org/ver20/XMLSchema"">
+  <deviceName>Gate1-ANPR</deviceName>
+  <model>iDS-2CD7A26G0/P-IZHS</model>
+  <serialNumber>DS-2CD7A-001</serialNumber>
+  <firmwareVersion>V5.7.15 build 230801</firmwareVersion>
+</DeviceInfo>";
+
+        private const string TrafficCapsAuditXml = @"<?xml version=""1.0"" encoding=""utf-8""?>
+<TrafficCapabilities>
+  <isSupportLicensePlateAudit>true</isSupportLicensePlateAudit>
+  <isSupportPlateListRecord>true</isSupportPlateListRecord>
+</TrafficCapabilities>";
+
+        private const string EventCapsAlertXml = @"<?xml version=""1.0"" encoding=""utf-8""?>
+<EventCapabilities>
+  <isSupportAlertStream>true</isSupportAlertStream>
+</EventCapabilities>";
+
+        private static string BuildAuditSearchResp(IEnumerable<string> plates, string statusStrg = "OK", int totalMatches = -1)
+        {
+            var list = plates.ToList();
+            int total = totalMatches >= 0 ? totalMatches : list.Count;
+            var items = string.Join("\n", list.Select((p, idx) =>
+                $"<LicensePlateInfo><id>{idx + 1}</id><licensePlate>{p}</licensePlate><listType>whiteList</listType></LicensePlateInfo>"));
+            return $@"<?xml version=""1.0"" encoding=""utf-8""?>
+<LicensePlateAuditSearchResult>
+  <responseStatusStrg>{statusStrg}</responseStatusStrg>
+  <totalMatches>{total}</totalMatches>
+  <numOfMatches>{list.Count}</numOfMatches>
+  <LicensePlateInfoList>{items}</LicensePlateInfoList>
+</LicensePlateAuditSearchResult>";
+        }
+
+        [Fact]
+        public async Task PlateAlreadyInCamera_ShowsGreenConfirmed_ZeroWriteCommands()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var creds = new DpapiCredentialStore(tmp.Path);
+            var cam = MakeCamera();
+            repo.UpsertCamera(cam);
+            creds.SetCameraPassword(cam.Id, "CamPass!23");
+
+            int writeCalls = 0;
+            var factory = new MockHikvisionHttpClientFactory(async (req, ct) =>
+            {
+                string path = req.RequestUri!.AbsolutePath;
+                if (path == "/ISAPI/System/deviceInfo") return XmlResp(DeepinViewInfoXml);
+                if (path == "/ISAPI/Traffic/capabilities") return XmlResp(TrafficCapsAuditXml);
+                if (path == "/ISAPI/Event/capabilities") return XmlResp(EventCapsAlertXml);
+                if (path.EndsWith("/licensePlateAuditData/search"))
+                {
+                    string body = await req.Content!.ReadAsStringAsync(ct);
+                    if (body.Contains("blackList")) return XmlResp(BuildAuditSearchResp(Array.Empty<string>()));
+                    return XmlResp(BuildAuditSearchResp(new[] { "AB123", "99ZZ999" }));
+                }
+                if (path.EndsWith("/licensePlateAuditData/record"))
+                {
+                    Interlocked.Increment(ref writeCalls);
+                    return XmlResp("<ResponseStatus><statusCode>1</statusCode></ResponseStatus>");
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var sync = new PlateSyncService(repo, creds, new HikvisionIsapiService(factory));
+            var outcome = await sync.AddAndSyncPlateAsync(cam.Id, "ab-123");
+
+            Assert.True(outcome.Success);
+            Assert.Equal(PlateSyncStatus.AlreadyOnDevice, outcome.Status);
+            Assert.Equal(0, outcome.WriteCommandsSent);
+            Assert.Equal(0, writeCalls);
+            Assert.NotNull(outcome.Record?.LastConfirmedAtUtc);
+            Assert.Equal("ab-123", outcome.Record?.RawPlate);
+            Assert.Equal("AB123", outcome.Record?.NormalizedPlate);
+        }
+
+        [Fact]
+        public async Task MissingPlate_SendsOneSingleRecordAdd_AndConfirmsOnReadbackWithPagination()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var creds = new DpapiCredentialStore(tmp.Path);
+            var cam = MakeCamera();
+            repo.UpsertCamera(cam);
+            creds.SetCameraPassword(cam.Id, "CamPass!23");
+
+            var allowList = new List<string> { "11AA111", "22BB222" };
+            int writeCalls = 0;
+            string? capturedWritePayload = null;
+
+            var factory = new MockHikvisionHttpClientFactory(async (req, ct) =>
+            {
+                string path = req.RequestUri!.AbsolutePath;
+                if (path == "/ISAPI/System/deviceInfo") return XmlResp(DeepinViewInfoXml);
+                if (path == "/ISAPI/Traffic/capabilities") return XmlResp(TrafficCapsAuditXml);
+                if (path == "/ISAPI/Event/capabilities") return XmlResp(EventCapsAlertXml);
+                if (path.EndsWith("/licensePlateAuditData/search"))
+                {
+                    string body = await req.Content!.ReadAsStringAsync(ct);
+                    if (body.Contains("blackList")) return XmlResp(BuildAuditSearchResp(Array.Empty<string>()));
+
+                    var doc = XElement.Parse(body);
+                    int pos = int.Parse(doc.Descendants().First(e => e.Name.LocalName == "searchResultPosition").Value);
+                    if (pos == 0)
+                    {
+                        return XmlResp(BuildAuditSearchResp(allowList.Take(1), "MORE", allowList.Count));
+                    }
+                    return XmlResp(BuildAuditSearchResp(allowList.Skip(pos), "OK", allowList.Count));
+                }
+                if (path.EndsWith("/licensePlateAuditData/record"))
+                {
+                    Interlocked.Increment(ref writeCalls);
+                    capturedWritePayload = await req.Content!.ReadAsStringAsync(ct);
+                    var doc = XElement.Parse(capturedWritePayload);
+                    string plate = doc.Descendants().First(e => e.Name.LocalName == "licensePlate").Value;
+                    allowList.Add(plate);
+                    return XmlResp("<ResponseStatus><statusCode>1</statusCode></ResponseStatus>");
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var sync = new PlateSyncService(repo, creds, new HikvisionIsapiService(factory));
+            var outcome = await sync.AddAndSyncPlateAsync(cam.Id, "35 AA-777");
+
+            Assert.True(outcome.Success);
+            Assert.Equal(PlateSyncStatus.AddedAndVerified, outcome.Status);
+            Assert.Equal(1, outcome.WriteCommandsSent);
+            Assert.Equal(1, writeCalls);
+            Assert.True(outcome.ReadCommandsSent >= 3); // blocklist + allowlist + readback
+            Assert.NotNull(outcome.Record?.LastConfirmedAtUtc);
+            Assert.Contains("35AA777", capturedWritePayload);
+            Assert.DoesNotContain("11AA111", capturedWritePayload); // proved single-record, NOT full-list overwrite
+        }
+
+        [Fact]
+        public async Task TimeoutDuringWrite_MarksUnconfirmed_AndNextAttemptReadsFirstWithoutDuplicateWrite()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var creds = new DpapiCredentialStore(tmp.Path);
+            var cam = MakeCamera();
+            repo.UpsertCamera(cam);
+            creds.SetCameraPassword(cam.Id, "CamPass!23");
+
+            var allowList = new List<string>();
+            int writeCalls = 0;
+
+            var factory = new MockHikvisionHttpClientFactory(async (req, ct) =>
+            {
+                string path = req.RequestUri!.AbsolutePath;
+                if (path == "/ISAPI/System/deviceInfo") return XmlResp(DeepinViewInfoXml);
+                if (path == "/ISAPI/Traffic/capabilities") return XmlResp(TrafficCapsAuditXml);
+                if (path.EndsWith("/licensePlateAuditData/search"))
+                {
+                    string body = await req.Content!.ReadAsStringAsync(ct);
+                    if (body.Contains("blackList")) return XmlResp(BuildAuditSearchResp(Array.Empty<string>()));
+                    return XmlResp(BuildAuditSearchResp(allowList));
+                }
+                if (path.EndsWith("/licensePlateAuditData/record"))
+                {
+                    Interlocked.Increment(ref writeCalls);
+                    string body = await req.Content!.ReadAsStringAsync(ct);
+                    var doc = XElement.Parse(body);
+                    allowList.Add(doc.Descendants().First(e => e.Name.LocalName == "licensePlate").Value);
+                    // Simulate connection timeout AFTER camera actually accepted write
+                    throw new TaskCanceledException("Simulated network drop before response");
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var sync1 = new PlateSyncService(repo, creds, new HikvisionIsapiService(factory));
+            var first = await sync1.AddAndSyncPlateAsync(cam.Id, "77 CC 777");
+
+            Assert.False(first.Success);
+            Assert.Equal(PlateSyncStatus.UnconfirmedAfterWrite, first.Status);
+            Assert.Null(first.Record?.LastConfirmedAtUtc);
+            Assert.Equal(1, writeCalls);
+
+            // Simulate app restart with new service instance reading persisted DB state
+            var sync2 = new PlateSyncService(repo, creds, new HikvisionIsapiService(factory));
+            var retry = await sync2.AddAndSyncPlateAsync(cam.Id, "77 CC 777");
+
+            Assert.True(retry.Success);
+            Assert.Equal(PlateSyncStatus.AddedAndVerified, retry.Status);
+            Assert.Equal(0, retry.WriteCommandsSent);
+            Assert.Equal(1, writeCalls); // never sent a second write!
+            Assert.NotNull(retry.Record?.LastConfirmedAtUtc);
+        }
+
+        [Fact]
+        public async Task PlateInForbiddenBlocklist_ReportsConflict_ZeroWriteCommands()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var creds = new DpapiCredentialStore(tmp.Path);
+            var cam = MakeCamera();
+            repo.UpsertCamera(cam);
+            creds.SetCameraPassword(cam.Id, "CamPass!23");
+
+            int writeCalls = 0;
+            var factory = new MockHikvisionHttpClientFactory(async (req, ct) =>
+            {
+                string path = req.RequestUri!.AbsolutePath;
+                if (path == "/ISAPI/System/deviceInfo") return XmlResp(DeepinViewInfoXml);
+                if (path == "/ISAPI/Traffic/capabilities") return XmlResp(TrafficCapsAuditXml);
+                if (path.EndsWith("/licensePlateAuditData/search"))
+                {
+                    string body = await req.Content!.ReadAsStringAsync(ct);
+                    if (body.Contains("blackList")) return XmlResp(BuildAuditSearchResp(new[] { "99XX999" }));
+                    return XmlResp(BuildAuditSearchResp(Array.Empty<string>()));
+                }
+                if (path.EndsWith("/licensePlateAuditData/record"))
+                {
+                    Interlocked.Increment(ref writeCalls);
+                    return XmlResp("<ResponseStatus><statusCode>1</statusCode></ResponseStatus>");
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var sync = new PlateSyncService(repo, creds, new HikvisionIsapiService(factory));
+            var outcome = await sync.AddAndSyncPlateAsync(cam.Id, "99-XX-999");
+
+            Assert.False(outcome.Success);
+            Assert.Equal(PlateSyncStatus.BlockedConflict, outcome.Status);
+            Assert.Equal(0, outcome.WriteCommandsSent);
+            Assert.Equal(0, writeCalls);
+        }
+
+        [Fact]
+        public async Task RapidDoubleClick_PreventsDuplicateWriteCommands()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var creds = new DpapiCredentialStore(tmp.Path);
+            var cam = MakeCamera();
+            repo.UpsertCamera(cam);
+            creds.SetCameraPassword(cam.Id, "CamPass!23");
+
+            var allowList = new ConcurrentBag<string>();
+            int writeCalls = 0;
+            var factory = new MockHikvisionHttpClientFactory(async (req, ct) =>
+            {
+                string path = req.RequestUri!.AbsolutePath;
+                if (path == "/ISAPI/System/deviceInfo") return XmlResp(DeepinViewInfoXml);
+                if (path == "/ISAPI/Traffic/capabilities") return XmlResp(TrafficCapsAuditXml);
+                if (path.EndsWith("/licensePlateAuditData/search"))
+                {
+                    string body = await req.Content!.ReadAsStringAsync(ct);
+                    if (body.Contains("blackList")) return XmlResp(BuildAuditSearchResp(Array.Empty<string>()));
+                    return XmlResp(BuildAuditSearchResp(allowList));
+                }
+                if (path.EndsWith("/licensePlateAuditData/record"))
+                {
+                    await Task.Delay(80, ct);
+                    Interlocked.Increment(ref writeCalls);
+                    string body = await req.Content!.ReadAsStringAsync(ct);
+                    var doc = XElement.Parse(body);
+                    allowList.Add(doc.Descendants().First(e => e.Name.LocalName == "licensePlate").Value);
+                    return XmlResp("<ResponseStatus><statusCode>1</statusCode></ResponseStatus>");
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var sync = new PlateSyncService(repo, creds, new HikvisionIsapiService(factory));
+            var t1 = sync.AddAndSyncPlateAsync(cam.Id, "55EE555");
+            var t2 = sync.AddAndSyncPlateAsync(cam.Id, "55 EE 555");
+            var results = await Task.WhenAll(t1, t2);
+
+            Assert.Equal(1, writeCalls);
+            Assert.All(results, r => Assert.True(r.Success));
+        }
+
+        [Fact]
+        public void DuplicateAnprEventDelivery_CreatesSinglePassageAndSingleOccupancyDelta()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var cam = MakeCamera("cam-entry", CameraDirectionMode.EntryOnly);
+            repo.UpsertCamera(cam);
+            var flow = new ParkingFlowService(repo);
+
+            string alertXml = @"<EventNotificationAlert>
+  <UUID>evt-9901</UUID>
+  <eventType>ANPR</eventType>
+  <dateTime>2026-12-21T08:30:00Z</dateTime>
+  <ANPR><licensePlate>35 AA 777</licensePlate><direction>forward</direction><confidenceLevel>96</confidenceLevel></ANPR>
+</EventNotificationAlert>";
+            Assert.True(AnprAlertParser.TryParseXmlAlert(alertXml, out var parsed));
+            Assert.NotNull(parsed);
+
+            var first = flow.IngestAnprAlert(cam, parsed!);
+            var second = flow.IngestAnprAlert(cam, parsed!);
+
+            Assert.True(first.Accepted);
+            Assert.False(first.WasDuplicate);
+            Assert.Equal(1, first.CurrentOccupancy);
+
+            Assert.False(second.Accepted);
+            Assert.True(second.WasDuplicate);
+            Assert.Equal(1, second.CurrentOccupancy);
+            Assert.Single(repo.GetPassages());
+        }
+
+        [Fact]
+        public void UncertainDirection_RecordedInHistory_ZeroOccupancyChange()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var cam = MakeCamera("cam-bi", CameraDirectionMode.Bidirectional);
+            repo.UpsertCamera(cam);
+            var flow = new ParkingFlowService(repo);
+
+            var enterAlert = new ParsedAnprAlert
+            {
+                DeviceEventId = "evt-in-1",
+                RawPlate = "10 AA 100",
+                NormalizedPlate = "10AA100",
+                CapturedAtUtc = DateTime.UtcNow.AddMinutes(-2),
+                RawDirection = "forward",
+                Confidence = 0.95
+            };
+            var r1 = flow.IngestAnprAlert(cam, enterAlert);
+            Assert.Equal(1, r1.CurrentOccupancy);
+
+            var uncertainAlert = new ParsedAnprAlert
+            {
+                DeviceEventId = "evt-unk-2",
+                RawPlate = "20 BB 200",
+                NormalizedPlate = "20BB200",
+                CapturedAtUtc = DateTime.UtcNow,
+                RawDirection = "sideways-unknown",
+                Confidence = 0.88
+            };
+            var r2 = flow.IngestAnprAlert(cam, uncertainAlert);
+
+            Assert.True(r2.Accepted);
+            Assert.Equal(TrafficDirection.Uncertain, r2.Passage?.ResolvedDirection);
+            Assert.Equal(0, r2.Passage?.OccupancyDelta);
+            Assert.Equal(1, r2.CurrentOccupancy);
+            Assert.Equal(2, repo.GetPassages().Count);
+        }
+
+        [Fact]
+        public void VersionComparison_V110IsNewerThanV19_AndIgnoresPrereleases()
+        {
+            Assert.True(AppVersion.TryParse("v1.10", out var v110));
+            Assert.True(AppVersion.TryParse("v1.9", out var v19));
+            Assert.True(v110 > v19);
+            Assert.False(v19 > v110);
+
+            string json = @"[
+  { ""tag_name"": ""v1.11-beta.1"", ""draft"": false, ""prerelease"": true, ""name"": ""Beta"", ""body"": """", ""html_url"": ""https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.11-beta.1"",
+    ""assets"": [ { ""name"": ""SmartVehicleAccess-Windows-x64.zip"", ""size"": 100, ""browser_download_url"": ""https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/download/v1.11-beta.1/SmartVehicleAccess-Windows-x64.zip"" } ] },
+  { ""tag_name"": ""v1.9"", ""draft"": false, ""prerelease"": false, ""name"": ""1.9"", ""body"": ""Older"", ""html_url"": ""https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.9"",
+    ""assets"": [ { ""name"": ""SmartVehicleAccess-Windows-x64.zip"", ""size"": 100, ""browser_download_url"": ""https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/download/v1.9/SmartVehicleAccess-Windows-x64.zip"" } ] },
+  { ""tag_name"": ""v1.10"", ""draft"": false, ""prerelease"": false, ""name"": ""1.10"", ""body"": ""Newer"", ""html_url"": ""https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.10"",
+    ""assets"": [ { ""name"": ""SmartVehicleAccess-Windows-x64.zip"", ""size"": 200, ""browser_download_url"": ""https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/download/v1.10/SmartVehicleAccess-Windows-x64.zip"" } ] }
+]";
+            var best = UpdateService.ParseBestStableRelease(json, v19);
+            Assert.NotNull(best);
+            Assert.Equal("v1.10", best!.TagName);
+            Assert.True(best.IsNewerThanCurrent);
+
+            Assert.True(UpdateService.IsOfficialDownloadUrl("https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/download/v1.10/SmartVehicleAccess-Windows-x64.zip"));
+            Assert.False(UpdateService.IsOfficialDownloadUrl("https://evil.example.com/SmartVehicleAccess-Windows-x64.zip"));
+            Assert.False(UpdateService.IsOfficialDownloadUrl("http://github.com/RoyalArm001/Smart-Vehicle-Access/releases/download/v1.10/SmartVehicleAccess-Windows-x64.zip"));
+        }
+
+        [Fact]
+        public void TamperedOrUntrustedPackage_Rejected_WhileSignedManifestPasses()
+        {
+            using var tmp = new TempTestDir();
+            string zipPath = Path.Combine(tmp.Path, UpdateService.WindowsAssetName);
+            string extractDir = Path.Combine(tmp.Path, "extracted");
+
+            using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("SmartVehicleAccess.exe");
+                using var sw = new StreamWriter(entry.Open());
+                sw.Write("FAKE-EXE-CONTENT-V1.10");
+            }
+
+            string realHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(zipPath))).ToUpperInvariant();
+            string checksums = $"{realHash}  {UpdateService.WindowsAssetName}\n";
+
+            // 1. Tampered hash -> rejected
+            var unsignedSvc = new UpdateService(
+                authenticodeVerifier: new StubAuthenticodeVerifier(false, null, "Unsigned"),
+                trustedManifestPublicKeyPem: null);
+            var tampered = unsignedSvc.VerifyPackage(zipPath, $"00000000  {UpdateService.WindowsAssetName}\n", null, extractDir);
+            Assert.False(tampered.IntegrityPassed);
+            Assert.False(tampered.CanAutoInstall);
+
+            // 2. Valid hash, but no Authenticode & no signing key -> blocked from auto-install!
+            var unverified = unsignedSvc.VerifyPackage(zipPath, checksums, null, extractDir);
+            Assert.True(unverified.IntegrityPassed);
+            Assert.False(unverified.PublisherAuthenticated);
+            Assert.False(unverified.CanAutoInstall);
+            Assert.True(unverified.MissingSigningKeySetup);
+
+            // 3. Valid hash + RSA-SHA256 signed manifest -> accepted!
+            using var rsa = RSA.Create(2048);
+            string pubPem = rsa.ExportSubjectPublicKeyInfoPem();
+            byte[] validSig = rsa.SignData(Encoding.UTF8.GetBytes(checksums), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var signedSvc = new UpdateService(
+                authenticodeVerifier: new StubAuthenticodeVerifier(false, null, "Unsigned"),
+                trustedManifestPublicKeyPem: pubPem);
+
+            var ok = signedSvc.VerifyPackage(zipPath, checksums, validSig, extractDir);
+            Assert.True(ok.IntegrityPassed);
+            Assert.True(ok.PublisherAuthenticated);
+            Assert.True(ok.CanAutoInstall);
+
+            // 4. Modified signature -> rejected!
+            byte[] badSig = (byte[])validSig.Clone();
+            badSig[0] ^= 0xFF;
+            var bad = signedSvc.VerifyPackage(zipPath, checksums, badSig, extractDir);
+            Assert.False(bad.PublisherAuthenticated);
+            Assert.False(bad.CanAutoInstall);
+        }
+
+        [Fact]
+        public void UpdateFailureAndRollback_PreservesSettingsDbPlatesHistoryAndDpapiSecrets()
+        {
+            using var tmp = new TempTestDir();
+            string dataDir = Path.Combine(tmp.Path, "appdata");
+            string currentExe = Path.Combine(tmp.Path, "SmartVehicleAccess.exe");
+            string newExe = Path.Combine(tmp.Path, "SmartVehicleAccess.new.exe");
+
+            File.WriteAllText(currentExe, "ORIGINAL-V1.7-BINARY");
+            File.WriteAllText(newExe, "BROKEN-V1.8-BINARY");
+
+            using (var repo = new LocalRepository(dataDir))
+            {
+                repo.SaveSettings(new AppSettingsRecord { SiteName = "Yerevan Central", Language = 3, DarkTheme = true });
+                var cam = MakeCamera();
+                repo.UpsertCamera(cam);
+                repo.UpsertPlate(new PlateRecord
+                {
+                    CameraId = cam.Id,
+                    RawPlate = "35 AA 777",
+                    NormalizedPlate = "35AA777",
+                    SyncStatus = PlateSyncStatus.AddedAndVerified,
+                    LastConfirmedAtUtc = DateTime.UtcNow
+                });
+                new ParkingFlowService(repo).IngestAnprAlert(cam, new ParsedAnprAlert
+                {
+                    DeviceEventId = "evt-keep-1",
+                    RawPlate = "35 AA 777",
+                    NormalizedPlate = "35AA777",
+                    CapturedAtUtc = DateTime.UtcNow,
+                    RawDirection = "forward",
+                    Confidence = 0.99
+                });
+            }
+
+            var creds = new DpapiCredentialStore(dataDir);
+            creds.SetCameraPassword("cam-1", "TopSecretCamera!99");
+
+            var applyResult = UpdateService.ApplyVerifiedUpdateWithRollback(
+                currentExe,
+                newExe,
+                dataDir,
+                "v1.7",
+                "v1.8",
+                exeUnderTest =>
+                {
+                    // Simulate new version corrupting DB during failed migration and exiting non-zero
+                    File.WriteAllText(Path.Combine(dataDir, "access.db"), "CORRUPT");
+                    return false;
+                });
+
+            Assert.False(applyResult.Success);
+            Assert.True(applyResult.RolledBack);
+            Assert.Equal("ORIGINAL-V1.7-BINARY", File.ReadAllText(currentExe));
+
+            // Verify settings, camera, plates, passage history & DPAPI secret are 100% preserved!
+            using (var restoredRepo = new LocalRepository(dataDir))
+            {
+                var settings = restoredRepo.GetSettings();
+                Assert.Equal("Yerevan Central", settings.SiteName);
+                Assert.Equal(3, settings.Language);
+                Assert.True(settings.DarkTheme);
+                Assert.Single(restoredRepo.GetCameras());
+                Assert.Single(restoredRepo.GetPlates("cam-1"));
+                Assert.Single(restoredRepo.GetPassages());
+                Assert.Contains(restoredRepo.GetUpdateHistory(), u => u.Status == "ROLLED_BACK");
+            }
+            Assert.Equal("TopSecretCamera!99", creds.GetCameraPassword("cam-1"));
+        }
+
+        [Fact]
+        public async Task UnsupportedFirmwareAndDpapiSecurity_NeverLeaksPassword()
+        {
+            using var tmp = new TempTestDir();
+            var creds = new DpapiCredentialStore(tmp.Path);
+            creds.SetCameraPassword("cam-x", "UltraSecretPassword#1");
+
+            // Secret file must NOT contain plaintext password
+            string rawSecretsFile = File.ReadAllText(creds.SecretsFilePath);
+            Assert.DoesNotContain("UltraSecretPassword#1", rawSecretsFile);
+            Assert.Equal("UltraSecretPassword#1", creds.GetCameraPassword("cam-x"));
+
+            string redacted = SensitiveDataRedactor.Redact("Error connecting with UltraSecretPassword#1 to https://admin:UltraSecretPassword#1@10.0.0.5", "UltraSecretPassword#1");
+            Assert.DoesNotContain("UltraSecretPassword#1", redacted);
+
+            // Unknown camera without Traffic/ITC capabilities -> DeviceInfo succeeds, list sync returns clear diagnostic
+            var factory = new MockHikvisionHttpClientFactory((req, ct) =>
+            {
+                if (req.RequestUri!.AbsolutePath == "/ISAPI/System/deviceInfo")
+                {
+                    return Task.FromResult(XmlResp("<DeviceInfo><model>UNKNOWN-CUSTOM-900</model><firmwareVersion>V1.0.0</firmwareVersion></DeviceInfo>"));
+                }
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            });
+
+            var isapi = new HikvisionIsapiService(factory);
+            var cam = MakeCamera("cam-x");
+            var conn = await isapi.ConnectAndInspectAsync(cam, "UltraSecretPassword#1");
+            Assert.True(conn.Success);
+            Assert.Equal("UNKNOWN-CUSTOM-900", conn.Model);
+            Assert.False(conn.Profile?.SupportsAllowlistRead);
+            Assert.NotNull(conn.Profile?.ListUnsupportedReason);
+            Assert.Contains("UNKNOWN-CUSTOM-900", conn.Profile!.ListUnsupportedReason!.Reason);
+            Assert.Contains("/ISAPI/Traffic/capabilities", conn.Profile.ListUnsupportedReason.RequiredDataToAddSupport);
+
+            // Non-HTTPS URL must be rejected
+            Assert.Throws<InvalidOperationException>(() =>
+                new DefaultHikvisionHttpClientFactory().CreateClient(new Uri("http://192.168.1.10"), "admin", "p", null, TimeSpan.FromSeconds(5)));
+        }
+
+        [Fact]
+        public void MultipartStreamAndOutageIntervals_AndLateDuplicateEventProtection()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var cam = MakeCamera("cam-bi", CameraDirectionMode.Bidirectional);
+            repo.UpsertCamera(cam);
+            var flow = new ParkingFlowService(repo);
+
+            // 1. Extract EventNotificationAlert XML blocks from multipart/mixed chunked stream buffer
+            var sb = new StringBuilder();
+            sb.Append("--boundary\r\nContent-Type: application/xml\r\n\r\n");
+            sb.Append("<EventNotificationAlert><UUID>stream-1</UUID><eventType>ANPR</eventType><dateTime>2026-12-21T08:00:00Z</dateTime><ANPR><licensePlate>44DD444</licensePlate><direction>enter</direction><confidenceLevel>92</confidenceLevel></ANPR></EventNotificationAlert>");
+            sb.Append("\r\n--boundary\r\nContent-Type: application/xml\r\n\r\n");
+            sb.Append("<EventNotificationAlert><UUID>stream-2</UUID><eventType>ANPR</eventType><dateTime>2026-12-21T08:00:02Z</dateTime><ANPR><licensePlate>44DD444</licensePlate><direction>enter</direction><confidenceLevel>91</confidenceLevel></ANPR></EventNotificationAlert>");
+
+            var blocks = AnprAlertParser.ExtractXmlBlocksFromStreamBuffer(sb).ToList();
+            Assert.Equal(2, blocks.Count);
+            Assert.True(AnprAlertParser.TryParseXmlAlert(blocks[0], out var a1));
+            Assert.True(AnprAlertParser.TryParseXmlAlert(blocks[1], out var a2));
+
+            var res1 = flow.IngestAnprAlert(cam, a1!);
+            // Second frame within default 5s dedup window even with distinct UUID must NOT double-count occupancy!
+            var res2 = flow.IngestAnprAlert(cam, a2!);
+            Assert.Equal(1, res1.CurrentOccupancy);
+            Assert.Equal(0, res2.Passage?.OccupancyDelta);
+            Assert.Equal(1, res2.CurrentOccupancy);
+
+            // 2. Late/out-of-order historical event flagged IsLate
+            var lateAlert = new ParsedAnprAlert
+            {
+                DeviceEventId = "stream-late",
+                RawPlate = "55EE555",
+                NormalizedPlate = "55EE555",
+                CapturedAtUtc = new DateTime(2026, 12, 21, 7, 50, 0, DateTimeKind.Utc),
+                RawDirection = "leave",
+                Confidence = 0.90
+            };
+            var resLate = flow.IngestAnprAlert(cam, lateAlert);
+            Assert.True(resLate.WasLate);
+            Assert.Equal(TrafficDirection.Exit, resLate.Passage?.ResolvedDirection);
+
+            // 3. Outage interval recorded without fabricating missed passages
+            string outageId = repo.StartOutage(cam.Id, cam.Name, "Network timeout");
+            Assert.Equal(1, repo.GetParkingSummary().ActiveOutages);
+            repo.EndOpenOutages(cam.Id);
+            var outages = repo.GetOutages(cam.Id);
+            Assert.Single(outages);
+            Assert.Equal(outageId, outages[0].Id);
+            Assert.NotNull(outages[0].EndedAtUtc);
+            Assert.Equal(0, repo.GetParkingSummary().ActiveOutages);
+        }
+    }
+}
