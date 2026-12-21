@@ -145,7 +145,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
         public string DatabasePath { get; }
         public string LegacyXmlPath { get; }
         public string BackupsDirectory { get; }
-        public SqliteDatabase Database { get; }
+        public SqliteDatabase Database { get; private set; }
+        public DatabaseBootstrapReport LastBootstrapReport { get; private set; } = new DatabaseBootstrapReport();
 
         public LocalRepository(string? dataDirectory = null, IEnumerable<IMigrationStep>? extraMigrations = null)
         {
@@ -155,8 +156,46 @@ CREATE TABLE IF NOT EXISTS audit_logs (
             LegacyXmlPath = Path.Combine(DataDirectory, "desktop.xml");
             BackupsDirectory = Path.Combine(DataDirectory, "backups");
 
-            Database = new SqliteDatabase(DatabasePath);
-            RunMigrations(extraMigrations);
+            Directory.CreateDirectory(DataDirectory);
+            Directory.CreateDirectory(BackupsDirectory);
+
+            bool existedBefore = File.Exists(DatabasePath) && new FileInfo(DatabasePath).Length > 0;
+            bool recoveredCorrupt = false;
+            string? quarantinedPath = null;
+
+            try
+            {
+                Database = new SqliteDatabase(DatabasePath);
+                if (existedBefore && !CheckIntegrity())
+                {
+                    throw new InvalidOperationException("SQLite integrity check failed.");
+                }
+            }
+            catch
+            {
+                Database?.Dispose();
+                if (File.Exists(DatabasePath))
+                {
+                    string qDir = Path.Combine(BackupsDirectory, $"corrupt-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..4]}");
+                    Directory.CreateDirectory(qDir);
+                    quarantinedPath = Path.Combine(qDir, "access.db");
+                    File.Move(DatabasePath, quarantinedPath, overwrite: true);
+                    foreach (string suffix in new[] { "-wal", "-shm", "-journal" })
+                    {
+                        string sidecar = DatabasePath + suffix;
+                        if (File.Exists(sidecar)) File.Move(sidecar, quarantinedPath + suffix, overwrite: true);
+                    }
+                    recoveredCorrupt = true;
+                    existedBefore = false;
+                }
+                Database = new SqliteDatabase(DatabasePath);
+            }
+
+            LastBootstrapReport = VerifyAndRepairDatabase(
+                createdNew: !existedBefore && !recoveredCorrupt,
+                recoveredCorrupt: recoveredCorrupt,
+                quarantinedPath: quarantinedPath);
+            RunExtraMigrations(extraMigrations);
             ImportLegacyDesktopXmlIfNeeded();
         }
 
@@ -167,22 +206,13 @@ CREATE TABLE IF NOT EXISTS audit_logs (
             new OperatorUsersAndDoorsSchemaMigration()
         };
 
-        private void RunMigrations(IEnumerable<IMigrationStep>? extraMigrations)
+        private void RunExtraMigrations(IEnumerable<IMigrationStep>? extraMigrations)
         {
-            Database.Exec(@"
-CREATE TABLE IF NOT EXISTS schema_migrations (
-    version INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    applied_at_utc TEXT NOT NULL
-);");
+            if (extraMigrations is null) return;
             var applied = new HashSet<int>(
                 Database.Query("SELECT version FROM schema_migrations").Select(r => r.GetInt("version")));
 
-            var steps = DefaultMigrations
-                .Concat(extraMigrations ?? Array.Empty<IMigrationStep>())
-                .OrderBy(m => m.Version);
-
-            foreach (var step in steps)
+            foreach (var step in extraMigrations.OrderBy(m => m.Version))
             {
                 if (applied.Contains(step.Version)) continue;
                 Database.RunInTransaction(db =>

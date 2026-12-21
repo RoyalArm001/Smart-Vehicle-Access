@@ -17,12 +17,12 @@ using SmartVehicleAccess.Core.Storage;
 [assembly: AssemblyProduct("Smart Vehicle Access")]
 [assembly: AssemblyCompany("Smart Vehicle Access")]
 [assembly: AssemblyCopyright("© 2026 Smart Vehicle Access. All rights reserved.")]
-[assembly: AssemblyVersion("1.12.0.0")]
-[assembly: AssemblyFileVersion("1.12.0.0")]
+[assembly: AssemblyVersion("1.13.0.0")]
+[assembly: AssemblyFileVersion("1.13.0.0")]
 
 partial class Desktop : Window
 {
-    const string version = "V1.12";
+    const string version = "V1.13";
     int page, lang = 1;
     bool dark, mini;
     StackPanel body = null!;
@@ -152,6 +152,23 @@ partial class Desktop : Window
         startupBanner = banner;
 
         repo = new LocalRepository(overrideDataDir);
+        if (string.IsNullOrEmpty(startupBanner))
+        {
+            if (repo.LastBootstrapReport.RecoveredFromCorruption)
+            {
+                startupBanner = T(
+                    $"Повреждённая база перенесена в резерв ({repo.LastBootstrapReport.QuarantinedCorruptPath}), новая БД создана автоматически.",
+                    $"Corrupted database was quarantined to {repo.LastBootstrapReport.QuarantinedCorruptPath} and recreated automatically.",
+                    $"Վնասված բազան տեղափոխվել է պահեստ ({repo.LastBootstrapReport.QuarantinedCorruptPath}), ստեղծվել է նոր ավտոմատ բազա։");
+            }
+            else if (!repo.LastBootstrapReport.CreatedNewDatabase && repo.LastBootstrapReport.HasRepairs)
+            {
+                startupBanner = T(
+                    $"База данных проверена и дополнена: {repo.LastBootstrapReport.Summary}",
+                    $"Database verified and missing parts repaired: {repo.LastBootstrapReport.Summary}",
+                    $"Տվյալների բազան ստուգվել և լրացվել է՝ {repo.LastBootstrapReport.Summary}");
+            }
+        }
         credentialStore = new DpapiCredentialStore(repo.DataDirectory);
         isapiService = new HikvisionIsapiService();
         cameraService = new CameraManagementService(repo, credentialStore, isapiService);

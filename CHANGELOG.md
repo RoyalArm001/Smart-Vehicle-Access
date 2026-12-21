@@ -1,5 +1,10 @@
 # Smart Vehicle Access
 
+## [v1.13](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.13)
+
+- Added automatic SQLite database creation, corrupt-DB quarantine recovery, and schema/data self-healing (`VerifyAndRepairDatabase`, `DatabaseBootstrapReport`) across all 18 tables, missing columns, indexes, and baseline configuration/operator rows.
+- Exposed live DB self-heal status and **Check & Repair Missing Parts** actions in Backup & Restore, System Info, startup notifications, and `--init-db` / `--repair-db` CLI flags.
+
 ## [v1.12](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.12)
 
 - Fixed `release.ps1` ordering so Visual Studio source packages (`SmartVehicleAccess-Source` / `SmartVehicleAccess-Source.zip`) exclude `bin/` and `obj/` build intermediates while preserving clean `-NoZip` unpacked local output.

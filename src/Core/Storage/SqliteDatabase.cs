@@ -188,8 +188,16 @@ namespace SmartVehicleAccess.Core.Storage
                 throw new InvalidOperationException($"Failed to open SQLite database '{databasePath}': {err}");
             }
 
-            WinSqliteNative.sqlite3_busy_timeout(_db, 5000);
-            Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;");
+            try
+            {
+                WinSqliteNative.sqlite3_busy_timeout(_db, 5000);
+                Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;");
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         public void Exec(string sql)

@@ -362,16 +362,26 @@ partial class Desktop
         {
             var process = Process.GetCurrentProcess();
             var summary = repo.GetParkingSummary();
+            long dbBytes = File.Exists(repo.DatabasePath) ? new FileInfo(repo.DatabasePath).Length : 0;
             body.Children.Add(Card(Text(
                 $"Smart Vehicle Access   {version}    /    C# · WPF · .NET 10\n" +
                 $"Windows   {Environment.OSVersion.Version}\n" +
                 $"{Environment.MachineName}    /    {Environment.UserName}\n" +
                 $"RAM    {process.WorkingSet64 / 1048576} MiB\n" +
-                $"SQLite DB    {repo.DatabasePath}\n" +
+                $"SQLite DB    {repo.DatabasePath} ({dbBytes / 1024.0:0.0} KiB)\n" +
+                $"DB Status    {repo.LastBootstrapReport.Summary}\n" +
                 $"DPAPI Secrets    {((DpapiCredentialStore)credentialStore).SecretsFilePath}\n" +
                 $"Passages stored    {summary.TotalPassages}    |    Cameras    {summary.TotalCameras}",
                 15)));
-            body.Children.Add(Btn(T("Обновить сведения", "Refresh details", "Թարմացնել տվյալները"), Draw));
+            var sysRow = Row();
+            sysRow.Children.Add(Btn(T("Обновить сведения", "Refresh details", "Թարմացնել տվյալները"), Draw));
+            sysRow.Children.Add(Btn(T("Создать/починить недостающие части БД", "Verify & Repair DB Schema", "Ստուգել և լրացնել բազան"), () =>
+            {
+                var rep = repo.VerifyAndRepairDatabase();
+                Info(rep.Summary);
+                Draw();
+            }, true));
+            body.Children.Add(sysRow);
             return;
         }
 
@@ -385,6 +395,20 @@ partial class Desktop
     [STAThread]
     static int Main(string[] args)
     {
+        if (args.Contains("--init-db") || args.Contains("--repair-db"))
+        {
+            try
+            {
+                using var initRepo = new LocalRepository();
+                var rep = initRepo.VerifyAndRepairDatabase(createdNew: initRepo.LastBootstrapReport.CreatedNewDatabase);
+                return rep.IntegrityOk ? 0 : 2;
+            }
+            catch
+            {
+                return 1;
+            }
+        }
+
         if (args.Contains("--post-update-verify"))
         {
             try

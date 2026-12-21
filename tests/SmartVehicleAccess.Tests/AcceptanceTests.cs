@@ -1208,5 +1208,107 @@ namespace SmartVehicleAccess.Tests
                 Assert.Single(restored.GetCameras());
             }
         }
+
+        [Fact]
+        public void DatabaseBootstrap_AutoCreatesSchemaDefaultsAndRecoversFromCorruption()
+        {
+            string freshDir = Path.Combine(Path.GetTempPath(), "sva-db-fresh-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (var repo = new LocalRepository(freshDir))
+                {
+                    Assert.True(repo.LastBootstrapReport.CreatedNewDatabase);
+                    Assert.False(repo.LastBootstrapReport.RecoveredFromCorruption);
+                    Assert.True(repo.LastBootstrapReport.IntegrityOk);
+                    Assert.Equal(18, repo.LastBootstrapReport.VerifiedTablesCount);
+                    Assert.True(File.Exists(repo.DatabasePath));
+
+                    var ops = repo.GetOperators(seedDefaultIfEmpty: false);
+                    Assert.Contains(ops, o => o.Active && o.RoleName == "Administrator");
+                    Assert.Equal(5, repo.GetSettings().DedupWindowSeconds);
+                }
+
+                // Corrupt DB file directly -> must quarantine corrupt file and auto-recreate cleanly
+                string dbPath = Path.Combine(freshDir, "access.db");
+                File.WriteAllText(dbPath, "NOT-A-VALID-SQLITE-HEADER-BYTES");
+                using (var recovered = new LocalRepository(freshDir))
+                {
+                    Assert.True(recovered.LastBootstrapReport.RecoveredFromCorruption);
+                    Assert.True(recovered.LastBootstrapReport.IntegrityOk);
+                    Assert.NotNull(recovered.LastBootstrapReport.QuarantinedCorruptPath);
+                    Assert.True(File.Exists(recovered.LastBootstrapReport.QuarantinedCorruptPath!));
+                    Assert.Contains(recovered.GetAuditLogs(), a => a.Action == "DB_RECOVERED_CORRUPT");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(freshDir)) Directory.Delete(freshDir, true);
+            }
+        }
+
+        [Fact]
+        public void DatabaseSelfHeal_RecreatesDroppedTablesColumnsIndexesAndMissingDefaultsWhilePreservingData()
+        {
+            using var tmp = new TempTestDir();
+            using (var repo = new LocalRepository(tmp.Path))
+            {
+                var cam = MakeCamera("cam-preserve");
+                repo.UpsertCamera(cam);
+                new ParkingFlowService(repo).IngestAnprAlert(cam, new ParsedAnprAlert
+                {
+                    DeviceEventId = "evt-heal-1",
+                    RawPlate = "77 NN 777",
+                    NormalizedPlate = "77NN777",
+                    CapturedAtUtc = DateTime.UtcNow,
+                    RawDirection = "forward",
+                    Confidence = 0.98
+                });
+                Assert.Equal(1, repo.GetParkingSummary().CurrentOccupancy);
+
+                // Deliberately simulate missing tables, missing columns, missing settings, and missing parking_state row
+                // EVEN WHILE schema_migrations already records versions 1..3
+                repo.Database.Exec(@"
+DROP TABLE IF EXISTS violations;
+DROP TABLE IF EXISTS door_events;
+DELETE FROM parking_state;
+DELETE FROM app_settings WHERE key='dedup_window_seconds';
+CREATE TABLE doors_legacy (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    checkpoint_name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
+INSERT INTO doors_legacy(id, name, host, checkpoint_name, status, created_at_utc, updated_at_utc)
+VALUES ('d-legacy', 'Gate Alpha', '10.0.0.50', '', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+DROP TABLE doors;
+ALTER TABLE doors_legacy RENAME TO doors;
+");
+            }
+
+            using (var repaired = new LocalRepository(tmp.Path))
+            {
+                var rep = repaired.LastBootstrapReport;
+                Assert.True(rep.IntegrityOk);
+                Assert.True(rep.HasRepairs);
+                Assert.Contains("violations", rep.CreatedTables);
+                Assert.Contains("door_events", rep.CreatedTables);
+                Assert.Contains("doors.command_status", rep.AddedColumns);
+                Assert.Contains("doors.physical_status", rep.AddedColumns);
+                Assert.Contains("app_settings.dedup_window_seconds", rep.FilledDefaults);
+                Assert.Contains(rep.FilledDefaults, d => d.StartsWith("parking_state(", StringComparison.Ordinal));
+                Assert.True(rep.RowsRepaired >= 1);
+
+                // Existing data preserved + door checkpoint_name backfilled + parking occupancy recalculated from passages
+                Assert.Single(repaired.GetCameras());
+                Assert.Equal(1, repaired.GetParkingSummary().CurrentOccupancy);
+                var legDoor = repaired.GetDoors().Single(d => d.Id == "d-legacy");
+                Assert.Equal("Gate Alpha", legDoor.CheckpointName);
+                Assert.Equal("IDLE", legDoor.CommandStatus);
+                Assert.Equal("UNKNOWN", legDoor.PhysicalStatus);
+            }
+        }
     }
 }

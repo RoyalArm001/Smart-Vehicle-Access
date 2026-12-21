@@ -366,6 +366,12 @@ partial class Desktop
                 ? T("SQLite integrity_check: OK", "SQLite integrity_check: OK", "SQLite integrity_check՝ OK")
                 : T("Обнаружена ошибка целостности БД!", "Database integrity check failed!", "Բազայի ամբողջականության սխալ"));
         }));
+        actRow.Children.Add(Btn(T("Проверить и дополнить схему/данные", "Check & Repair Missing Parts", "Ստուգել և լրացնել բազան"), () =>
+        {
+            var rep = repo.VerifyAndRepairDatabase();
+            Info(rep.Summary);
+            Draw();
+        }));
         actRow.Children.Add(Btn(T("Открыть папку копий", "Open Backups Folder", "Բացել պահուստային պանակը"), () =>
         {
             Directory.CreateDirectory(repo.BackupsDirectory);
@@ -377,7 +383,7 @@ partial class Desktop
             });
         }));
         panel.Children.Add(actRow);
-        panel.Children.Add(Text($"SQLite: {repo.DatabasePath}", 12, dim));
+        panel.Children.Add(Text($"SQLite: {repo.DatabasePath}  ·  {repo.LastBootstrapReport.Summary}", 12, dim));
         body.Children.Add(Card(panel));
 
         if (Directory.Exists(repo.BackupsDirectory))
