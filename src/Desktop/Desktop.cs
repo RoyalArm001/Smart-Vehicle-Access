@@ -17,26 +17,32 @@ using SmartVehicleAccess.Core.Storage;
 [assembly: AssemblyProduct("Smart Vehicle Access")]
 [assembly: AssemblyCompany("Smart Vehicle Access")]
 [assembly: AssemblyCopyright("© 2026 Smart Vehicle Access. All rights reserved.")]
-[assembly: AssemblyVersion("1.9.0.0")]
-[assembly: AssemblyFileVersion("1.9.0.0")]
+[assembly: AssemblyVersion("1.10.0.0")]
+[assembly: AssemblyFileVersion("1.10.0.0")]
 
 partial class Desktop : Window
 {
-    const string version = "V1.9";
+    const string version = "V1.10";
     int page, lang = 1;
     bool dark, mini;
     StackPanel body = null!;
     bool backgroundUpdateInProgress;
     string? promptedUpdateTag;
     System.Windows.Threading.DispatcherTimer? updateTimer;
+    System.Windows.Threading.DispatcherTimer? outboundSyncTimer;
 
     readonly LocalRepository repo;
     readonly ICredentialStore credentialStore;
     readonly IHikvisionIsapiService isapiService;
     readonly CameraManagementService cameraService;
     readonly PlateSyncService plateSyncService;
+    readonly AccessCorrelationService correlationService;
     readonly ParkingFlowService parkingService;
     readonly AnprStreamMonitor streamMonitor;
+    readonly ApiSecurityService apiSecurityService;
+    readonly ApiGatewayProcessor apiGateway;
+    readonly LoopbackApiServer loopbackServer;
+    readonly ExternalApiClientService externalApiService;
     readonly UpdateService updateService;
     readonly string? startupBanner;
     readonly string? checkTempDir;
@@ -150,8 +156,13 @@ partial class Desktop : Window
         isapiService = new HikvisionIsapiService();
         cameraService = new CameraManagementService(repo, credentialStore, isapiService);
         plateSyncService = new PlateSyncService(repo, credentialStore, isapiService);
-        parkingService = new ParkingFlowService(repo);
+        correlationService = new AccessCorrelationService(repo);
+        parkingService = new ParkingFlowService(repo, correlationService);
         streamMonitor = new AnprStreamMonitor(repo, credentialStore, parkingService, isapiService);
+        apiSecurityService = new ApiSecurityService(repo, credentialStore);
+        apiGateway = new ApiGatewayProcessor(repo, apiSecurityService, correlationService, parkingService, version);
+        loopbackServer = new LoopbackApiServer(apiGateway);
+        externalApiService = new ExternalApiClientService(repo, credentialStore, correlationService);
         updateService = new UpdateService();
 
         streamMonitor.StatusChanged += (camId, msg) =>
@@ -159,13 +170,24 @@ partial class Desktop : Window
             if (Dispatcher.HasShutdownStarted) return;
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (page == 0 || page == 1 || page == 3 || page == 6) Draw();
+                if (page == 0 || page == 1 || page == 3 || page == 4 || page == 6 || page == 11) Draw();
+            }));
+        };
+
+        loopbackServer.ActivityLogged += _ =>
+        {
+            if (Dispatcher.HasShutdownStarted) return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (page == 2 || page == 4 || page == 10) Draw();
             }));
         };
 
         Closed += (o, e) =>
         {
             updateTimer?.Stop();
+            outboundSyncTimer?.Stop();
+            loopbackServer.Dispose();
             streamMonitor.Dispose();
             repo.Dispose();
             if (!string.IsNullOrEmpty(checkTempDir) && Directory.Exists(checkTempDir))
@@ -194,7 +216,33 @@ partial class Desktop : Window
         if (string.IsNullOrEmpty(overrideDataDir))
         {
             ConfigureAndStartRemoteUpdateMonitor();
+            ConfigureOutboundApiSyncTimer();
         }
+    }
+
+    void ConfigureOutboundApiSyncTimer()
+    {
+        outboundSyncTimer?.Stop();
+        var cfg = repo.GetOutboundApiConfig();
+        if (!cfg.Enabled || string.IsNullOrWhiteSpace(cfg.BaseUrl)) return;
+
+        outboundSyncTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(Math.Clamp(cfg.PollIntervalSeconds, 5, 3600))
+        };
+        outboundSyncTimer.Tick += async (o, e) =>
+        {
+            try
+            {
+                var res = await externalApiService.SyncNowAsync();
+                if (res.ImportedRequests > 0 && !Dispatcher.HasShutdownStarted && (page == 0 || page == 2 || page == 10))
+                {
+                    Draw();
+                }
+            }
+            catch { }
+        };
+        outboundSyncTimer.Start();
     }
 
     void ConfigureAndStartRemoteUpdateMonitor()

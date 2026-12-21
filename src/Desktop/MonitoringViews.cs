@@ -33,10 +33,10 @@ partial class Desktop
 
         AddMetric(T("Авто на парковке", "Vehicles Inside", "Մեքենաներ ներսում"), sum.CurrentOccupancy.ToString(), pages[1][lang], () => Go(1));
         AddMetric(T("Въезды сегодня", "Entries Today", "Մուտքեր այսօր"), sum.EntriesToday.ToString(), pages[3][lang], () => Go(3));
-        AddMetric(T("Выезды сегодня", "Exits Today", "Ելքեր այսօր"), sum.ExitsToday.ToString(), pages[3][lang], () => Go(3));
-        AddMetric(T("Подключённые камеры", "Connected Cameras", "Միացված տեսախցիկներ"), $"{sum.ConnectedCameras} / {sum.TotalCameras}", pages[6][lang], () => Go(6));
-        AddMetric(T("Шлагбаумы / двери", "Doors & Barriers", "Դռներ և ուղեփակոցներ"), sum.TotalDoors.ToString(), pages[5][lang], () => Go(5));
-        AddMetric(T("Активные обрывы связи", "Active Outages", "Ակտիվ ընդհատումներ"), sum.ActiveOutages.ToString(), pages[1][lang], () => Go(1));
+        AddMetric(T("Активные запросы API", "Active Access Requests", "Ակտիվ API հարցումներ"), sum.ActiveAccessRequests.ToString(), pages[2][lang], () => Go(2));
+        AddMetric(T("Открытые нарушения", "Open Violations", "Բաց խախտումներ"), sum.OpenViolations.ToString(), pages[4][lang], () => Go(4));
+        AddMetric(T("Камеры / Шлагбаумы", "Cameras / Doors", "Տեսախցիկներ / Դռներ"), $"{sum.ConnectedCameras}/{sum.TotalCameras} · {sum.TotalDoors}", pages[6][lang], () => Go(6));
+        AddMetric(T("API клиенты / Обрывы", "API Clients / Outages", "API հաճախորդներ / Ընդհատումներ"), $"{sum.ActiveApiClients} · {sum.ActiveOutages}", pages[10][lang], () => Go(10));
 
         body.Children.Add(cards);
 

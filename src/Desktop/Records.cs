@@ -268,14 +268,39 @@ partial class Desktop
             RenderMonitoringPage();
             return;
         }
+        if (page == 2)
+        {
+            RenderAccessRequestsPage();
+            return;
+        }
         if (page == 3)
         {
             RenderVehicleHistoryPage();
             return;
         }
+        if (page == 4)
+        {
+            RenderViolationsPage();
+            return;
+        }
         if (page >= 5 && page <= 7)
         {
             Inventory();
+            return;
+        }
+        if (page == 10)
+        {
+            RenderApiIntegrationPage();
+            return;
+        }
+        if (page == 11)
+        {
+            RenderNotificationsPage();
+            return;
+        }
+        if (page == 12)
+        {
+            RenderReportsPage();
             return;
         }
         if (page == 13)

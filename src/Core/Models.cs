@@ -202,6 +202,9 @@ namespace SmartVehicleAccess.Core.Models
         public int TotalCameras { get; set; }
         public int TotalDoors { get; set; }
         public int ActiveOutages { get; set; }
+        public int ActiveAccessRequests { get; set; }
+        public int OpenViolations { get; set; }
+        public int ActiveApiClients { get; set; }
     }
 
     public sealed class UpdateHistoryRecord
@@ -221,5 +224,106 @@ namespace SmartVehicleAccess.Core.Models
         public string Subject { get; set; } = string.Empty;
         public string? Details { get; set; }
         public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public enum ApiRole
+    {
+        ReadOnly = 0,
+        AnprBridge = 1,
+        Integration = 2
+    }
+
+    public enum OutboundAuthMode
+    {
+        ApiKeyHeader = 0,
+        BearerToken = 1,
+        HmacSha256 = 2
+    }
+
+    public sealed class ApiClientRecord
+    {
+        public string Id { get; set; } = Guid.NewGuid().ToString("N");
+        public string Name { get; set; } = string.Empty;
+        public ApiRole Role { get; set; } = ApiRole.Integration;
+        public string KeyPrefix { get; set; } = string.Empty;
+        public string KeyHashSha256 { get; set; } = string.Empty;
+        public bool RequireHmac { get; set; } = true;
+        public int RateLimitPerMinute { get; set; } = 120;
+        public string AllowedIps { get; set; } = "127.0.0.1,::1";
+        public bool Active { get; set; } = true;
+        public DateTime? LastUsedAtUtc { get; set; }
+        public int? LastStatusCode { get; set; }
+        public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class ApiRequestLogRecord
+    {
+        public string Id { get; set; } = Guid.NewGuid().ToString("N");
+        public string Direction { get; set; } = "INBOUND"; // INBOUND | OUTBOUND
+        public string Method { get; set; } = "GET";
+        public string Path { get; set; } = "/";
+        public string? ClientId { get; set; }
+        public int StatusCode { get; set; }
+        public bool Ok { get; set; }
+        public long LatencyMs { get; set; }
+        public string? Summary { get; set; }
+        public string? ErrorMessage { get; set; }
+        public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class OutboundApiConfig
+    {
+        public string Id { get; set; } = "primary-auth";
+        public string Name { get; set; } = "External Authorization API";
+        public string BaseUrl { get; set; } = string.Empty;
+        public string SyncPath { get; set; } = "/api/v1/access/authorized";
+        public OutboundAuthMode AuthMode { get; set; } = OutboundAuthMode.HmacSha256;
+        public string HeaderName { get; set; } = "X-API-Key";
+        public string? PinnedCertThumbprint { get; set; }
+        public bool Enabled { get; set; }
+        public int PollIntervalSeconds { get; set; } = 30;
+        public DateTime? LastSyncAtUtc { get; set; }
+        public string? LastStatus { get; set; }
+        public string? LastError { get; set; }
+        public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class AccessRequestRecord
+    {
+        public string Id { get; set; } = string.Empty;
+        public string LicensePlate { get; set; } = string.Empty;
+        public string NormalizedPlate { get; set; } = string.Empty;
+        public string CheckpointName { get; set; } = string.Empty;
+        public string DoorId { get; set; } = string.Empty;
+        public string Command { get; set; } = "OPEN";
+        public string? ExternalUserId { get; set; }
+        public string Source { get; set; } = "API";
+        public string Status { get; set; } = "REQUEST_RECEIVED";
+        public DateTime RequestedAtUtc { get; set; } = DateTime.UtcNow;
+        public DateTime ExpiresAtUtc { get; set; } = DateTime.UtcNow.AddSeconds(60);
+        public DateTime? OpenedAtUtc { get; set; }
+        public DateTime? ClosedAtUtc { get; set; }
+        public int VehicleCount { get; set; }
+        public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+        public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
+    public sealed class ViolationRecord
+    {
+        public string Id { get; set; } = Guid.NewGuid().ToString("N");
+        public string? RequestId { get; set; }
+        public string? PassageId { get; set; }
+        public string? CameraId { get; set; }
+        public string CheckpointName { get; set; } = string.Empty;
+        public string Kind { get; set; } = "UNAUTHORIZED_VEHICLE";
+        public string Severity { get; set; } = "HIGH"; // LOW | MEDIUM | HIGH | CRITICAL
+        public string ReviewStatus { get; set; } = "OPEN"; // OPEN | IN_REVIEW | RESOLVED | DISMISSED
+        public string? ExpectedPlate { get; set; }
+        public string? ActualPlate { get; set; }
+        public string? Details { get; set; }
+        public string? AdminComment { get; set; }
+        public DateTime? ReviewedAtUtc { get; set; }
+        public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+        public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
     }
 }

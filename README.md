@@ -26,7 +26,11 @@ Smart Vehicle Access is a native Windows application for managing vehicle entry 
 - **Core Services (`src/Core`, `SmartVehicleAccess.Core`)**:
   - **SQLite Persistence (`winsqlite3.dll`)**: Versioned schema migrations (`access.db` under `%LOCALAPPDATA%\Smart Vehicle Access`) storing cameras, doors, per-camera plates, idempotent ANPR passages, parking occupancy state, connection outages, settings, audit logs, and update history. Legacy `desktop.xml` settings/devices/plates migrate automatically on first launch.
   - **DPAPI Credential Protection**: Camera passwords are protected with Windows DPAPI (`CryptProtectData` / `CurrentUser` scope in `secrets.dat`) and redacted from logs and error text. Passwords are never written to XML, SQLite, Git, or release archives.
-  - **Capability-Driven Hikvision ISAPI Client**:
+  - **Protected Inbound & Outbound API Integration (`ApiSecurityService`, `ApiGatewayProcessor`, `ExternalApiClientService`, `AccessCorrelationService`)**:
+    - Inbound API protection with SHA-256 hashed API keys, DPAPI-encrypted HMAC-SHA256 request signing, 300s timestamp & SQLite replay-nonce protection, sliding-window rate limiting, IP allowlist, and role checks (`ReadOnly`, `AnprBridge`, `Integration`).
+    - Outbound HTTPS-only external authorization sync (`X-API-Key`, `Bearer`, or signed `HMAC-SHA256`) with TLS pinning and credential redaction.
+    - Opt-in loopback-only (`127.0.0.1`) HTTP listener (no firewall or external port changes) plus full correlation & violation management (`AccessRequests`, `Violations`, `Notifications`, `Reports`).
+  - **Capability-Driven Hikvision ISAPI Client (XML + JSON)**:
     - Enforces HTTPS with Digest authentication and strict TLS certificate validation (with optional explicit per-camera SHA-256 certificate pinning).
     - Inspects `/ISAPI/System/deviceInfo` and capability endpoints (`/ISAPI/System/capabilities`, `/ISAPI/Traffic/capabilities`, `/ISAPI/ITC/capabilities`, `/ISAPI/Event/capabilities`).
     - Registered profiles:

@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
         }
     }
 
-    public sealed class LocalRepository : IDisposable
+    public sealed partial class LocalRepository : IDisposable
     {
         public string DataDirectory { get; }
         public string DatabasePath { get; }
@@ -162,7 +162,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
         public static IReadOnlyList<IMigrationStep> DefaultMigrations { get; } = new IMigrationStep[]
         {
-            new InitialSchemaMigration()
+            new InitialSchemaMigration(),
+            new ApiAndCorrelationSchemaMigration()
         };
 
         private void RunMigrations(IEnumerable<IMigrationStep>? extraMigrations)
@@ -547,6 +548,12 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
             int totalCams = Database.QueryScalar<int>("SELECT COUNT(*) FROM cameras;");
             int totalDoors = Database.QueryScalar<int>("SELECT COUNT(*) FROM doors;");
             int activeOutages = Database.QueryScalar<int>("SELECT COUNT(*) FROM connection_outages WHERE ended_at_utc IS NULL;");
+            int activeReqs = Database.QueryScalar<int>(
+                "SELECT COUNT(*) FROM access_requests WHERE status IN ('REQUEST_RECEIVED', 'COMMAND_SENT', 'DOOR_OPENED');");
+            int openViolations = Database.QueryScalar<int>(
+                "SELECT COUNT(*) FROM violations WHERE review_status IN ('OPEN', 'IN_REVIEW');");
+            int activeClients = Database.QueryScalar<int>(
+                "SELECT COUNT(*) FROM api_clients WHERE active=1;");
 
             return new ParkingSummary
             {
@@ -558,7 +565,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
                 ConnectedCameras = connectedCams,
                 TotalCameras = totalCams,
                 TotalDoors = totalDoors,
-                ActiveOutages = activeOutages
+                ActiveOutages = activeOutages,
+                ActiveAccessRequests = activeReqs,
+                OpenViolations = openViolations,
+                ActiveApiClients = activeClients
             };
         }
 

@@ -14,15 +14,19 @@ namespace SmartVehicleAccess.Core.Services
         public bool WasLate { get; init; }
         public PassageRecord? Passage { get; init; }
         public int CurrentOccupancy { get; init; }
+        public bool CorrelationEvaluated { get; init; }
+        public ViolationRecord? CorrelationViolation { get; init; }
     }
 
     public sealed class ParkingFlowService
     {
         private readonly LocalRepository _repo;
+        private readonly AccessCorrelationService? _correlation;
 
-        public ParkingFlowService(LocalRepository repo)
+        public ParkingFlowService(LocalRepository repo, AccessCorrelationService? correlation = null)
         {
             _repo = repo;
+            _correlation = correlation;
         }
 
         public static TrafficDirection ResolveDirection(CameraConfig camera, string? rawDirection)
@@ -72,7 +76,7 @@ namespace SmartVehicleAccess.Core.Services
             DateTime receivedUtc = DateTime.UtcNow;
             var settings = _repo.GetSettings();
 
-            return _repo.Database.RunInTransaction(db =>
+            var result = _repo.Database.RunInTransaction(db =>
             {
                 // 1. Strict idempotency by (camera_id, device_event_id)
                 var existing = db.Query(
@@ -197,6 +201,23 @@ namespace SmartVehicleAccess.Core.Services
                     CurrentOccupancy = nextOcc
                 };
             });
+
+            if (result.Accepted && result.Passage != null && _correlation != null)
+            {
+                ViolationRecord? violation = _correlation.CorrelatePassage(result.Passage);
+                return new PassageIngestionResult
+                {
+                    Accepted = result.Accepted,
+                    WasDuplicate = result.WasDuplicate,
+                    WasLate = result.WasLate,
+                    Passage = result.Passage,
+                    CurrentOccupancy = result.CurrentOccupancy,
+                    CorrelationEvaluated = true,
+                    CorrelationViolation = violation
+                };
+            }
+
+            return result;
         }
     }
 }

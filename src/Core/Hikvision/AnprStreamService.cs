@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
@@ -28,6 +29,79 @@ namespace SmartVehicleAccess.Core.Hikvision
 
     public static class AnprAlertParser
     {
+        public static bool TryParseAlertPayload(string rawPayload, out ParsedAnprAlert? alert)
+        {
+            alert = null;
+            if (string.IsNullOrWhiteSpace(rawPayload)) return false;
+            string trimmed = rawPayload.Trim();
+            if (trimmed.StartsWith("{", StringComparison.Ordinal))
+            {
+                return TryParseJsonAlert(trimmed, out alert);
+            }
+            return TryParseXmlAlert(trimmed, out alert);
+        }
+
+        public static bool TryParseJsonAlert(string jsonText, out ParsedAnprAlert? alert)
+        {
+            alert = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(jsonText);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("EventNotificationAlert", out var inner)) root = inner;
+
+                string? rawPlate = null;
+                string rawDir = string.Empty;
+                double conf = 0;
+
+                if (root.TryGetProperty("ANPR", out var anpr))
+                {
+                    if (anpr.TryGetProperty("licensePlate", out var lp)) rawPlate = lp.GetString();
+                    else if (anpr.TryGetProperty("originalLicensePlate", out var olp)) rawPlate = olp.GetString();
+                    if (anpr.TryGetProperty("direction", out var dir)) rawDir = dir.GetString() ?? "";
+                    if (anpr.TryGetProperty("confidenceLevel", out var cl) && cl.TryGetDouble(out double d))
+                        conf = d > 1.0 ? Math.Clamp(d / 100.0, 0, 1) : Math.Clamp(d, 0, 1);
+                }
+                else if (root.TryGetProperty("licensePlate", out var lpDirect))
+                {
+                    rawPlate = lpDirect.GetString();
+                }
+
+                if (string.IsNullOrWhiteSpace(rawPlate) || !PlateNormalizer.TryNormalize(rawPlate, out string norm, out _))
+                {
+                    return false;
+                }
+
+                DateTime capturedUtc = DateTime.UtcNow;
+                if (root.TryGetProperty("dateTime", out var dtEl) && DateTime.TryParse(dtEl.GetString(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var dt))
+                {
+                    capturedUtc = dt.Kind == DateTimeKind.Utc ? dt : dt.ToUniversalTime();
+                }
+
+                string? uuid = root.TryGetProperty("UUID", out var u1) ? u1.GetString()
+                             : root.TryGetProperty("eventId", out var u2) ? u2.GetString() : null;
+                if (string.IsNullOrWhiteSpace(uuid))
+                {
+                    uuid = $"{capturedUtc:yyyyMMddHHmmssfff}-{norm}-{rawDir}";
+                }
+
+                alert = new ParsedAnprAlert
+                {
+                    DeviceEventId = uuid,
+                    RawPlate = rawPlate,
+                    NormalizedPlate = norm,
+                    CapturedAtUtc = capturedUtc,
+                    RawDirection = rawDir,
+                    Confidence = conf
+                };
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static bool TryParseXmlAlert(string xmlText, out ParsedAnprAlert? alert)
         {
             alert = null;
@@ -96,8 +170,10 @@ namespace SmartVehicleAccess.Core.Hikvision
             while (true)
             {
                 string current = buffer.ToString();
-                int start = current.IndexOf("<EventNotificationAlert", StringComparison.OrdinalIgnoreCase);
-                if (start < 0)
+                int xmlStart = current.IndexOf("<EventNotificationAlert", StringComparison.OrdinalIgnoreCase);
+                int jsonStart = current.IndexOf("{\"EventNotificationAlert\"", StringComparison.Ordinal);
+
+                if (xmlStart < 0 && jsonStart < 0)
                 {
                     if (buffer.Length > 16384)
                     {
@@ -106,19 +182,54 @@ namespace SmartVehicleAccess.Core.Hikvision
                     break;
                 }
 
-                int end = current.IndexOf("</EventNotificationAlert>", start, StringComparison.OrdinalIgnoreCase);
+                if (jsonStart >= 0 && (xmlStart < 0 || jsonStart < xmlStart))
+                {
+                    int endBrace = FindMatchingJsonObjectEnd(current, jsonStart);
+                    if (endBrace < 0)
+                    {
+                        if (jsonStart > 0) buffer.Remove(0, jsonStart);
+                        break;
+                    }
+                    results.Add(current.Substring(jsonStart, (endBrace + 1) - jsonStart));
+                    buffer.Remove(0, endBrace + 1);
+                    continue;
+                }
+
+                int end = current.IndexOf("</EventNotificationAlert>", xmlStart, StringComparison.OrdinalIgnoreCase);
                 if (end < 0)
                 {
-                    if (start > 0) buffer.Remove(0, start);
+                    if (xmlStart > 0) buffer.Remove(0, xmlStart);
                     break;
                 }
 
                 int closeLen = "</EventNotificationAlert>".Length;
-                string block = current.Substring(start, (end + closeLen) - start);
+                string block = current.Substring(xmlStart, (end + closeLen) - xmlStart);
                 results.Add(block);
                 buffer.Remove(0, end + closeLen);
             }
             return results;
+        }
+
+        private static int FindMatchingJsonObjectEnd(string text, int start)
+        {
+            int depth = 0;
+            bool inStr = false;
+            bool escaped = false;
+            for (int i = start; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (escaped) { escaped = false; continue; }
+                if (ch == '\\' && inStr) { escaped = true; continue; }
+                if (ch == '"') { inStr = !inStr; continue; }
+                if (inStr) continue;
+                if (ch == '{') depth++;
+                else if (ch == '}')
+                {
+                    depth--;
+                    if (depth == 0) return i;
+                }
+            }
+            return -1;
         }
     }
 
@@ -247,7 +358,7 @@ namespace SmartVehicleAccess.Core.Hikvision
                         buffer.Append(chunk, 0, read);
                         foreach (string block in AnprAlertParser.ExtractXmlBlocksFromStreamBuffer(buffer))
                         {
-                            if (AnprAlertParser.TryParseXmlAlert(block, out var alert) && alert != null)
+                            if (AnprAlertParser.TryParseAlertPayload(block, out var alert) && alert != null)
                             {
                                 _parking.IngestAnprAlert(camera, alert);
                                 StatusChanged?.Invoke(cameraId, $"ANPR: {alert.RawPlate} ({alert.CapturedAtUtc:HH:mm:ss})");

@@ -1,5 +1,12 @@
 # Smart Vehicle Access
 
+## [v1.10](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.10)
+
+- Completed full API backend & security layer (`ApiSecurityService`, `ApiGatewayProcessor`, `LoopbackApiServer`, `ExternalApiClientService`, `AccessCorrelationService`) with SQLite schema migration v2 (`api_clients`, `api_nonces`, `api_request_logs`, `outbound_api_configs`, `access_requests`, `violations`).
+- Implemented SHA-256 hashed API keys, DPAPI-encrypted HMAC-SHA256 secrets, replay nonce & 300s timestamp window protection, sliding-window rate limiting, IP allowlist, and role enforcement.
+- Completed WPF views for API Integration (outbound HTTPS client, API client generator, opt-in `127.0.0.1` loopback listener, local API tester, request/error logs), Access Requests, Violations (review dialog + CSV export), Notifications, and Reports.
+- Added dual XML + JSON parsing to Hikvision ISAPI plate list search, status checks, and `alertStream` event ingestion, plus automatic correlation against active access requests.
+
 ## [v1.9](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.9)
 
 - Extended release ZIP download timeout to 10 minutes (with 15s metadata check timeout) and added automatic confirmation prompt when a verified GitHub update completes downloading in background.

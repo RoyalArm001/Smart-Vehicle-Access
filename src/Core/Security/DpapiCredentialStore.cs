@@ -130,6 +130,11 @@ namespace SmartVehicleAccess.Core.Security
 
     public interface ICredentialStore
     {
+        void SetSecret(string key, string secret);
+        string? GetSecret(string key);
+        void DeleteSecret(string key);
+        bool HasSecret(string key);
+
         void SetCameraPassword(string cameraId, string password);
         string? GetCameraPassword(string cameraId);
         void DeleteCameraPassword(string cameraId);
@@ -137,7 +142,7 @@ namespace SmartVehicleAccess.Core.Security
     }
 
     /// <summary>
-    /// Stores camera credentials protected with Windows DPAPI (CurrentUser scope).
+    /// Stores camera and API credentials protected with Windows DPAPI (CurrentUser scope).
     /// Secrets are never stored in plaintext, XML, logs, or error text.
     /// </summary>
     public sealed class DpapiCredentialStore : ICredentialStore
@@ -158,16 +163,26 @@ namespace SmartVehicleAccess.Core.Security
         public void SetCameraPassword(string cameraId, string password)
         {
             if (string.IsNullOrWhiteSpace(cameraId)) throw new ArgumentException("Camera ID is required.", nameof(cameraId));
-            if (password is null) throw new ArgumentNullException(nameof(password));
+            SetSecret(cameraId, password);
+        }
+
+        public string? GetCameraPassword(string cameraId) => GetSecret(cameraId);
+        public void DeleteCameraPassword(string cameraId) => DeleteSecret(cameraId);
+        public bool HasCameraPassword(string cameraId) => HasSecret(cameraId);
+
+        public void SetSecret(string key, string secret)
+        {
+            if (string.IsNullOrWhiteSpace(key)) throw new ArgumentException("Secret key is required.", nameof(key));
+            if (secret is null) throw new ArgumentNullException(nameof(secret));
 
             lock (_gate)
             {
                 var map = LoadMapUnsafe();
-                byte[] plain = Encoding.UTF8.GetBytes(password);
+                byte[] plain = Encoding.UTF8.GetBytes(secret);
                 try
                 {
                     byte[] encrypted = DpapiNative.ProtectCurrentUser(plain, Entropy);
-                    map[cameraId] = Convert.ToBase64String(encrypted);
+                    map[key] = Convert.ToBase64String(encrypted);
                 }
                 finally
                 {
@@ -177,14 +192,14 @@ namespace SmartVehicleAccess.Core.Security
             }
         }
 
-        public string? GetCameraPassword(string cameraId)
+        public string? GetSecret(string key)
         {
-            if (string.IsNullOrWhiteSpace(cameraId)) return null;
+            if (string.IsNullOrWhiteSpace(key)) return null;
 
             lock (_gate)
             {
                 var map = LoadMapUnsafe();
-                if (!map.TryGetValue(cameraId, out string? b64) || string.IsNullOrWhiteSpace(b64))
+                if (!map.TryGetValue(key, out string? b64) || string.IsNullOrWhiteSpace(b64))
                 {
                     return null;
                 }
@@ -202,27 +217,27 @@ namespace SmartVehicleAccess.Core.Security
             }
         }
 
-        public void DeleteCameraPassword(string cameraId)
+        public void DeleteSecret(string key)
         {
-            if (string.IsNullOrWhiteSpace(cameraId)) return;
+            if (string.IsNullOrWhiteSpace(key)) return;
 
             lock (_gate)
             {
                 var map = LoadMapUnsafe();
-                if (map.Remove(cameraId))
+                if (map.Remove(key))
                 {
                     SaveMapUnsafe(map);
                 }
             }
         }
 
-        public bool HasCameraPassword(string cameraId)
+        public bool HasSecret(string key)
         {
-            if (string.IsNullOrWhiteSpace(cameraId)) return false;
+            if (string.IsNullOrWhiteSpace(key)) return false;
             lock (_gate)
             {
                 var map = LoadMapUnsafe();
-                return map.TryGetValue(cameraId, out string? b64) && !string.IsNullOrWhiteSpace(b64);
+                return map.TryGetValue(key, out string? b64) && !string.IsNullOrWhiteSpace(b64);
             }
         }
 

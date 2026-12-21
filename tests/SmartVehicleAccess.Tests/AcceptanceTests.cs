@@ -845,5 +845,272 @@ namespace SmartVehicleAccess.Tests
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
                 => Task.FromResult(_fn(request));
         }
+
+        [Fact]
+        public void ApiSecurity_HmacReplayNonceRateLimitRoleAndIpAllowlist()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var creds = new DpapiCredentialStore(tmp.Path);
+            var sec = new ApiSecurityService(repo, creds);
+            var corr = new AccessCorrelationService(repo);
+            var flow = new ParkingFlowService(repo, corr);
+            var gw = new ApiGatewayProcessor(repo, sec, corr, flow);
+
+            var full = sec.CreateApiClient("ERP Gate", ApiRole.Integration, requireHmac: true, rateLimitPerMinute: 2, allowedIps: "127.0.0.1");
+            var reader = sec.CreateApiClient("Monitor", ApiRole.ReadOnly, requireHmac: true, rateLimitPerMinute: 10, allowedIps: "127.0.0.1");
+
+            // Plain secrets must NEVER appear in SQLite api_clients or secrets.dat
+            Assert.NotEqual(full.PlainApiKey, full.Client.KeyHashSha256);
+            string rawSecrets = File.ReadAllText(creds.SecretsFilePath);
+            Assert.DoesNotContain(full.PlainHmacSecret, rawSecrets);
+
+            byte[] MakeBody(string reqId, string plate) => Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+            {
+                requestId = reqId,
+                licensePlate = plate,
+                doorId = "Main Gate",
+                command = "OPEN",
+                timestamp = DateTime.UtcNow.ToString("O")
+            }));
+
+            Dictionary<string, string> Sign(CreatedApiCredentials c, string method, string path, byte[] body, string nonce, string? tsOverride = null)
+            {
+                string ts = tsOverride ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
+                string sig = ApiSecurityService.ComputeHmacSignatureHex(c.PlainHmacSecret, method, path, ts, nonce, body);
+                return new Dictionary<string, string>
+                {
+                    ["X-API-Key"] = c.PlainApiKey,
+                    ["X-SVA-Timestamp"] = ts,
+                    ["X-SVA-Nonce"] = nonce,
+                    ["X-SVA-Signature"] = sig
+                };
+            }
+
+            // 1. Valid HMAC request -> 201 Created
+            byte[] b1 = MakeBody("req-1", "35AA777");
+            var h1 = Sign(full, "POST", "/api/v1/access/request", b1, "nonce-1");
+            var res1 = gw.Handle("POST", "/api/v1/access/request", h1, b1, "127.0.0.1");
+            Assert.Equal(201, res1.StatusCode);
+
+            // 2. Replay same nonce -> 409 Conflict
+            var replay = gw.Handle("POST", "/api/v1/access/request", h1, b1, "127.0.0.1");
+            Assert.Equal(409, replay.StatusCode);
+
+            // 3. Stale timestamp -> 401
+            string staleTs = DateTimeOffset.UtcNow.AddMinutes(-15).ToUnixTimeSeconds().ToString();
+            var hStale = Sign(full, "POST", "/api/v1/access/request", b1, "nonce-stale", staleTs);
+            Assert.Equal(401, gw.Handle("POST", "/api/v1/access/request", hStale, b1, "127.0.0.1").StatusCode);
+
+            // 4. Disallowed IP -> 403
+            var hIp = Sign(full, "POST", "/api/v1/access/request", b1, "nonce-ip");
+            Assert.Equal(403, gw.Handle("POST", "/api/v1/access/request", hIp, b1, "10.9.9.9").StatusCode);
+
+            // 5. ReadOnly client attempting POST /api/v1/access/request -> 403
+            var hRole = Sign(reader, "POST", "/api/v1/access/request", b1, "nonce-role");
+            Assert.Equal(403, gw.Handle("POST", "/api/v1/access/request", hRole, b1, "127.0.0.1").StatusCode);
+
+            // 6. Rate limit (2/min): 2nd ok, 3rd -> 429
+            byte[] b2 = MakeBody("req-2", "44BB444");
+            var h2 = Sign(full, "POST", "/api/v1/access/request", b2, "nonce-2");
+            Assert.Equal(201, gw.Handle("POST", "/api/v1/access/request", h2, b2, "127.0.0.1").StatusCode);
+            byte[] b3 = MakeBody("req-3", "55CC555");
+            var h3 = Sign(full, "POST", "/api/v1/access/request", b3, "nonce-3");
+            Assert.Equal(429, gw.Handle("POST", "/api/v1/access/request", h3, b3, "127.0.0.1").StatusCode);
+        }
+
+        [Fact]
+        public void ApiCorrelationAndViolations_HandlesGrantWrongPlateMultipleUnauthorizedAndDoorTimeout()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var cam = MakeCamera("cam-1", CameraDirectionMode.EntryOnly);
+            cam.CheckpointName = "Main Gate";
+            repo.UpsertCamera(cam);
+
+            var creds = new DpapiCredentialStore(tmp.Path);
+            var sec = new ApiSecurityService(repo, creds);
+            var corr = new AccessCorrelationService(repo);
+            var flow = new ParkingFlowService(repo, corr);
+            var gw = new ApiGatewayProcessor(repo, sec, corr, flow);
+
+            var cli = sec.CreateApiClient("Local Test", ApiRole.Integration, requireHmac: false, rateLimitPerMinute: 100);
+            var hdr = new Dictionary<string, string> { ["X-API-Key"] = cli.PlainApiKey };
+
+            // 1. Access request + matching ANPR -> ACCESS_GRANTED
+            byte[] req1 = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+            {
+                requestId = "r-grant",
+                licensePlate = "11 AA 111",
+                doorId = "Main Gate",
+                command = "OPEN",
+                timestamp = DateTime.UtcNow.ToString("O")
+            }));
+            Assert.Equal(201, gw.Handle("POST", "/api/v1/access/request", hdr, req1).StatusCode);
+
+            // Idempotency conflict with different plate
+            byte[] reqConflict = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+            {
+                requestId = "r-grant",
+                licensePlate = "99 ZZ 999",
+                doorId = "Main Gate",
+                command = "OPEN",
+                timestamp = DateTime.UtcNow.ToString("O")
+            }));
+            Assert.Equal(409, gw.Handle("POST", "/api/v1/access/request", hdr, reqConflict).StatusCode);
+
+            // Door opened
+            byte[] doorOpen = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { doorId = "Main Gate", requestId = "r-grant", kind = "OPENED", timestamp = DateTime.UtcNow.ToString("O") }));
+            Assert.Equal(200, gw.Handle("POST", "/api/v1/doors/events", hdr, doorOpen).StatusCode);
+
+            // Matching vehicle -> ACCESS_GRANTED, 0 violations
+            byte[] anprOk = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { eventId = "e-ok", cameraId = "cam-1", licensePlate = "11AA111", direction = "ENTRY", confidence = 0.96, capturedAt = DateTime.UtcNow.ToString("O") }));
+            Assert.Equal(201, gw.Handle("POST", "/api/v1/anpr/events", hdr, anprOk).StatusCode);
+            Assert.Equal("ACCESS_GRANTED", repo.GetAccessRequest("r-grant")?.Status);
+            Assert.Empty(repo.GetViolations());
+
+            // Tailgating 2nd vehicle (outside 5s dedup window) -> MULTIPLE_VEHICLES violation
+            byte[] anprMulti = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { eventId = "e-multi", cameraId = "cam-1", licensePlate = "22BB222", direction = "ENTRY", confidence = 0.92, capturedAt = DateTime.UtcNow.AddSeconds(10).ToString("O") }));
+            Assert.Equal(201, gw.Handle("POST", "/api/v1/anpr/events", hdr, anprMulti).StatusCode);
+            Assert.Contains(repo.GetViolations(), v => v.Kind == "MULTIPLE_VEHICLES");
+
+            // Close r-grant & test unauthorized entry without request
+            byte[] doorClose = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { doorId = "Main Gate", requestId = "r-grant", kind = "CLOSED", timestamp = DateTime.UtcNow.AddSeconds(15).ToString("O") }));
+            Assert.Equal(200, gw.Handle("POST", "/api/v1/doors/events", hdr, doorClose).StatusCode);
+            byte[] anprUnauth = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { eventId = "e-unauth", cameraId = "cam-1", licensePlate = "77XX777", direction = "ENTRY", confidence = 0.95, capturedAt = DateTime.UtcNow.AddSeconds(20).ToString("O") }));
+            Assert.Equal(201, gw.Handle("POST", "/api/v1/anpr/events", hdr, anprUnauth).StatusCode);
+            Assert.Contains(repo.GetViolations(), v => v.Kind == "UNAUTHORIZED_VEHICLE");
+
+            // Door timeout -> DOOR_TIMEOUT violation
+            byte[] req2 = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { requestId = "r-timeout", licensePlate = "33CC333", doorId = "Main Gate", command = "OPEN", timestamp = DateTime.UtcNow.AddSeconds(25).ToString("O") }));
+            Assert.Equal(201, gw.Handle("POST", "/api/v1/access/request", hdr, req2).StatusCode);
+            byte[] doorTo = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { doorId = "Main Gate", requestId = "r-timeout", kind = "TIMEOUT", timestamp = DateTime.UtcNow.AddSeconds(40).ToString("O") }));
+            Assert.Equal(200, gw.Handle("POST", "/api/v1/doors/events", hdr, doorTo).StatusCode);
+            Assert.Contains(repo.GetViolations(), v => v.Kind == "DOOR_TIMEOUT");
+        }
+
+        [Fact]
+        public async Task ExternalOutboundApi_EnforcesHttpsSignsHmacAndImportsRequests()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var creds = new DpapiCredentialStore(tmp.Path);
+            var corr = new AccessCorrelationService(repo);
+
+            var badCfg = new OutboundApiConfig { BaseUrl = "http://insecure.local" };
+            var ext = new ExternalApiClientService(repo, creds, corr);
+            Assert.Throws<InvalidOperationException>(() => ext.SaveConfig(badCfg, "secret"));
+
+            string? capturedSig = null;
+            var mockSvc = new ExternalApiClientService(repo, creds, corr, (cfg, onCert) =>
+            {
+                onCert?.Invoke("AABB1122");
+                return new HttpClient(new StubResponseHandler(req =>
+                {
+                    capturedSig = req.Headers.GetValues("X-SVA-Signature").FirstOrDefault();
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(JsonSerializer.Serialize(new
+                        {
+                            requests = new[]
+                            {
+                                new { requestId = "ext-101", licensePlate = "88 KK 888", doorId = "Main Gate", timestamp = DateTime.UtcNow.ToString("O") }
+                            }
+                        }), Encoding.UTF8, "application/json")
+                    };
+                }));
+            });
+
+            mockSvc.SaveConfig(new OutboundApiConfig
+            {
+                BaseUrl = "https://auth.example.local",
+                SyncPath = "/api/v1/access/authorized",
+                AuthMode = OutboundAuthMode.HmacSha256,
+                Enabled = true
+            }, "MyOutboundSecret!99");
+
+            var syncRes = await mockSvc.SyncNowAsync();
+            Assert.True(syncRes.Success);
+            Assert.Equal(1, syncRes.ImportedRequests);
+            Assert.False(string.IsNullOrEmpty(capturedSig));
+            Assert.NotNull(repo.GetAccessRequest("ext-101"));
+        }
+
+        [Fact]
+        public async Task LoopbackApiServer_RespondsOn127001_AndEnforcesAuth()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var creds = new DpapiCredentialStore(tmp.Path);
+            var sec = new ApiSecurityService(repo, creds);
+            var corr = new AccessCorrelationService(repo);
+            var flow = new ParkingFlowService(repo, corr);
+            var gw = new ApiGatewayProcessor(repo, sec, corr, flow);
+
+            using var server = new LoopbackApiServer(gw);
+            server.Start(0);
+            Assert.True(server.IsRunning);
+
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+            var health = await http.GetAsync("/api/v1/health");
+            Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+
+            var unauth = await http.GetAsync("/api/v1/dashboard");
+            Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
+
+            var cli = sec.CreateApiClient("LoopbackClient", ApiRole.ReadOnly, requireHmac: false);
+            using var req = new HttpRequestMessage(HttpMethod.Get, "/api/v1/dashboard");
+            req.Headers.Add("X-API-Key", cli.PlainApiKey);
+            var authed = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.OK, authed.StatusCode);
+        }
+
+        [Fact]
+        public async Task HikvisionDualJsonParsing_HandlesJsonSearchAndJsonAlertStream()
+        {
+            using var tmp = new TempTestDir();
+            using var repo = new LocalRepository(tmp.Path);
+            var creds = new DpapiCredentialStore(tmp.Path);
+            var cam = MakeCamera("cam-json");
+            repo.UpsertCamera(cam);
+            creds.SetCameraPassword(cam.Id, "CamPass");
+
+            var factory = new MockHikvisionHttpClientFactory((req, ct) =>
+            {
+                string path = req.RequestUri!.AbsolutePath;
+                if (path == "/ISAPI/System/deviceInfo") return Task.FromResult(XmlResp(DeepinViewInfoXml));
+                if (path == "/ISAPI/Traffic/capabilities") return Task.FromResult(XmlResp(TrafficCapsAuditXml));
+                if (path.EndsWith("/licensePlateAuditData/search"))
+                {
+                    string json = JsonSerializer.Serialize(new
+                    {
+                        LicensePlateInfoList = new
+                        {
+                            responseStatusStrg = "OK",
+                            totalMatches = 1,
+                            LicensePlateInfo = new[] { new { id = "1", licensePlate = "35AA777", listType = "whiteList" } }
+                        }
+                    });
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(json, Encoding.UTF8, "application/json")
+                    });
+                }
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            });
+
+            var isapi = new HikvisionIsapiService(factory);
+            var res = await isapi.ReadPlateListAsync(cam, "CamPass", "whiteList");
+            Assert.True(res.Success);
+            Assert.Single(res.Entries);
+            Assert.Equal("35AA777", res.Entries[0].NormalizedPlate);
+
+            var sb = new StringBuilder();
+            sb.Append("--boundary\r\n{\"EventNotificationAlert\":{\"UUID\":\"json-evt-1\",\"dateTime\":\"2026-12-21T09:00:00Z\",\"ANPR\":{\"licensePlate\":\"77 AA 777\",\"direction\":\"forward\",\"confidenceLevel\":95}}}\r\n");
+            var blocks = AnprAlertParser.ExtractXmlBlocksFromStreamBuffer(sb).ToList();
+            Assert.Single(blocks);
+            Assert.True(AnprAlertParser.TryParseAlertPayload(blocks[0], out var alert));
+            Assert.Equal("77AA777", alert!.NormalizedPlate);
+        }
     }
 }

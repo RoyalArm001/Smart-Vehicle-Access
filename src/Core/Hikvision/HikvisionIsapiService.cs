@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Security;
 using System.Security.Authentication;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
@@ -332,7 +333,21 @@ namespace SmartVehicleAccess.Core.Hikvision
 
                 resp.EnsureSuccessStatusCode();
                 string respText = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                if (respText.Contains("<statusCode>", StringComparison.OrdinalIgnoreCase))
+                if (respText.TrimStart().StartsWith("{", StringComparison.Ordinal))
+                {
+                    using var jDoc = JsonDocument.Parse(respText);
+                    if (jDoc.RootElement.TryGetProperty("statusCode", out var scEl) && scEl.TryGetInt32(out int sc) && sc != 1)
+                    {
+                        string statusMsg = jDoc.RootElement.TryGetProperty("statusString", out var sm) ? sm.GetString() ?? "" : "";
+                        return new CameraWriteResult
+                        {
+                            Success = false,
+                            IsSupported = true,
+                            ErrorMessage = $"Camera rejected record: statusCode={sc} ({statusMsg})."
+                        };
+                    }
+                }
+                else if (respText.Contains("<statusCode>", StringComparison.OrdinalIgnoreCase))
                 {
                     var doc = XElement.Parse(respText);
                     string? code = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "statusCode")?.Value?.Trim();
@@ -454,9 +469,15 @@ namespace SmartVehicleAccess.Core.Hikvision
             public bool HasMore { get; init; }
         }
 
-        private static ParsedPage ParsePlateListPage(string xml, string fallbackListType)
+        private static ParsedPage ParsePlateListPage(string body, string fallbackListType)
         {
-            var root = XElement.Parse(xml);
+            string trimmed = body.Trim();
+            if (trimmed.StartsWith("{", StringComparison.Ordinal))
+            {
+                return ParsePlateListPageJson(trimmed, fallbackListType);
+            }
+
+            var root = XElement.Parse(trimmed);
             string? El(XElement el, string name) =>
                 el.Descendants().FirstOrDefault(x => string.Equals(x.Name.LocalName, name, StringComparison.OrdinalIgnoreCase))?.Value?.Trim();
 
@@ -486,7 +507,8 @@ namespace SmartVehicleAccess.Core.Hikvision
                 });
             }
 
-            bool hasMore = string.Equals(statusStrg, "MORE", StringComparison.OrdinalIgnoreCase);
+            bool hasMore = string.Equals(statusStrg, "MORE", StringComparison.OrdinalIgnoreCase)
+                           || (totalMatches > 0 && entries.Count > 0 && entries.Count < totalMatches);
             if (totalMatches == 0) totalMatches = entries.Count;
 
             return new ParsedPage
@@ -495,6 +517,41 @@ namespace SmartVehicleAccess.Core.Hikvision
                 TotalMatches = totalMatches,
                 HasMore = hasMore
             };
+        }
+
+        private static ParsedPage ParsePlateListPageJson(string json, string fallbackListType)
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("LicensePlateInfoList", out var inner)) root = inner;
+
+            string statusStrg = root.TryGetProperty("responseStatusStrg", out var st) ? st.GetString() ?? "OK" : "OK";
+            int totalMatches = root.TryGetProperty("totalMatches", out var tm) && tm.TryGetInt32(out int tmi) ? tmi : 0;
+
+            var entries = new List<CameraPlateEntry>();
+            JsonElement arr = default;
+            if (root.TryGetProperty("LicensePlateInfo", out var lpi) && lpi.ValueKind == JsonValueKind.Array) arr = lpi;
+            else if (root.TryGetProperty("MatchList", out var ml) && ml.ValueKind == JsonValueKind.Array) arr = ml;
+            else if (root.TryGetProperty("LPListInfo", out var lpl) && lpl.ValueKind == JsonValueKind.Array) arr = lpl;
+
+            if (arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                {
+                    string? raw = item.TryGetProperty("licensePlate", out var p1) ? p1.GetString()
+                                : item.TryGetProperty("plateNumber", out var p2) ? p2.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(raw) || !PlateNormalizer.TryNormalize(raw, out string norm, out _)) continue;
+                    string lt = item.TryGetProperty("listType", out var lEl) ? lEl.GetString() ?? fallbackListType
+                              : item.TryGetProperty("type", out var tEl) ? tEl.GetString() ?? fallbackListType : fallbackListType;
+                    string? recId = item.TryGetProperty("id", out var idEl) ? idEl.ToString() : null;
+                    entries.Add(new CameraPlateEntry { RawPlate = raw, NormalizedPlate = norm, ListType = lt, RecordId = recId });
+                }
+            }
+
+            bool hasMore = string.Equals(statusStrg, "MORE", StringComparison.OrdinalIgnoreCase)
+                           || (totalMatches > 0 && entries.Count > 0 && entries.Count < totalMatches);
+            if (totalMatches == 0) totalMatches = entries.Count;
+            return new ParsedPage { Entries = entries, TotalMatches = totalMatches, HasMore = hasMore };
         }
 
         private static bool IsCertificateFailure(Exception ex)
