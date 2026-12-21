@@ -17,12 +17,12 @@ using SmartVehicleAccess.Core.Storage;
 [assembly: AssemblyProduct("Smart Vehicle Access")]
 [assembly: AssemblyCompany("Smart Vehicle Access")]
 [assembly: AssemblyCopyright("© 2026 Smart Vehicle Access. All rights reserved.")]
-[assembly: AssemblyVersion("1.11.0.0")]
-[assembly: AssemblyFileVersion("1.11.0.0")]
+[assembly: AssemblyVersion("1.12.0.0")]
+[assembly: AssemblyFileVersion("1.12.0.0")]
 
 partial class Desktop : Window
 {
-    const string version = "V1.11";
+    const string version = "V1.12";
     int page, lang = 1;
     bool dark, mini;
     StackPanel body = null!;

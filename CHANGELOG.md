@@ -1,5 +1,9 @@
 # Smart Vehicle Access
 
+## [v1.12](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.12)
+
+- Fixed `release.ps1` ordering so Visual Studio source packages (`SmartVehicleAccess-Source` / `SmartVehicleAccess-Source.zip`) exclude `bin/` and `obj/` build intermediates while preserving clean `-NoZip` unpacked local output.
+
 ## [v1.11](https://github.com/RoyalArm001/Smart-Vehicle-Access/releases/tag/v1.11)
 
 - Completed remaining management modules (`Users` / `Roles & Permissions` with SQLite migration v3 `operators` table and last-admin protection) — zero placeholder pages left in the desktop client.
